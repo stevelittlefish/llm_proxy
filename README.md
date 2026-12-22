@@ -516,6 +516,7 @@ Use `"type": "openai"` to connect to OpenAI-compatible APIs like llama.cpp:
 - Translates Ollama requests to OpenAI format
 - Converts streaming SSE responses to Ollama's newline-delimited JSON
 - Maps parameters (temperature, max_tokens, etc.)
+- Sends `/api/generate` to the backend's `/v1/completions` as **raw text completion**: the prompt is not wrapped in the model's chat template, so the model continues the text rather than answering it. This differs from real Ollama, which applies the template unless the request sets `"raw": true`. Chat endpoints are unaffected. (Known difference, deliberately left as is.)
 
 Example llama.cpp command:
 ```bash

@@ -158,6 +158,11 @@ ollama_thinking = "off"              # passthrough | off | on
 
 ## Wishlist (not now)
 
+- `/api/generate` on OpenAI-type backends is always raw completion
+  (`/v1/completions`, no chat template), whereas Ollama templates the
+  prompt unless `raw: true`. Documented in the README; left as is unless
+  a client turns out to need Ollama's behaviour.
+
 - Inheritance for settings: global defaults → per backend → per model.
 - Pattern or prefix matching for per-model settings (e.g. any `gemma4*`).
 - Fallback targets for aliases.
