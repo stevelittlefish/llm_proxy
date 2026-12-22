@@ -49,6 +49,11 @@ type BackendConfig struct {
 	Endpoint string `toml:"endpoint"`
 	Timeout  int    `toml:"timeout"` // in seconds
 
+	// PublicEndpoint is how clients outside the proxy reach this backend
+	// directly, when Endpoint isn't reachable from elsewhere (e.g. a Docker
+	// service name). Display only, on the models page. Defaults to Endpoint.
+	PublicEndpoint string `toml:"public_endpoint"`
+
 	// AllowedModels, if set, limits which of this backend's models are
 	// listed and routable by name. Aliases may still point at any model.
 	// Unset means every model the backend serves is allowed.

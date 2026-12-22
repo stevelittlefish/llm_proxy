@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>LLM Proxy - Models</title>
+    <link rel="icon" type="image/x-icon" href="/favicon.ico">
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            background: #f5f5f5;
+            color: #333;
+            line-height: 1.6;
+        }
+        .container { max-width: 1400px; margin: 0 auto; padding: 20px; }
+        header, .panel {
+            background: white;
+            padding: 18px 22px;
+            margin-bottom: 20px;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        .header-content { display: flex; align-items: center; gap: 15px; justify-content: space-between; flex-wrap: wrap; }
+        .brand { display: flex; align-items: center; gap: 14px; }
+        .logo { height: 64px; width: auto; }
+        .logo-link { display: block; line-height: 0; }
+        h1 { color: #2c3e50; margin: 0; font-size: 28px; }
+        .stats { display: flex; gap: 8px; flex-wrap: wrap; }
+        .stat {
+            padding: 5px 10px;
+            color: #61717c;
+            background: #f2f5f7;
+            border-radius: 999px;
+            font-size: 12px;
+            font-weight: 650;
+        }
+        .nav { display: flex; gap: 8px; }
+        .nav a {
+            padding: 6px 12px;
+            border-radius: 6px;
+            background: #34495e;
+            color: white;
+            text-decoration: none;
+            font-size: 13px;
+            font-weight: 600;
+        }
+        .nav a:hover { background: #2c3e50; }
+        .backends { display: flex; gap: 10px; flex-wrap: wrap; }
+        .backend {
+            padding: 8px 12px;
+            border-radius: 6px;
+            border: 1px solid #e1e6ea;
+            font-size: 13px;
+        }
+        .backend .name { font-weight: 700; }
+        .backend .meta { color: #7f8c8d; font-size: 12px; }
+        .backend.down { border-color: #f5c6cb; background: #fdf2f3; }
+        .backend .err { color: #c0392b; font-size: 12px; overflow-wrap: anywhere; }
+        .controls { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+        .controls input[type=search] {
+            flex: 1;
+            min-width: 240px;
+            padding: 8px 12px;
+            border: 1px solid #d5dbe0;
+            border-radius: 6px;
+            font-size: 14px;
+        }
+        .controls label { font-size: 13px; color: #555; user-select: none; }
+        .fetched { color: #95a5a6; font-size: 12px; }
+        .table-container {
+            background: white;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+            overflow-x: auto;
+        }
+        table { width: 100%; border-collapse: collapse; }
+        thead { background: #34495e; color: white; }
+        th { padding: 12px 16px; text-align: left; font-weight: 600; font-size: 14px; white-space: nowrap; }
+        td { padding: 10px 16px; border-bottom: 1px solid #ecf0f1; font-size: 13px; vertical-align: top; }
+        tbody tr:hover { background: #f6faff; box-shadow: inset 4px 0 #3498db; }
+        tr.is-hidden td { color: #a0aab2; }
+        tr.is-alias td:first-child .name { color: #8e44ad; }
+        .name { font-weight: 700; overflow-wrap: anywhere; }
+        .upstream { color: #7f8c8d; font-size: 12px; overflow-wrap: anywhere; }
+        .mono { font-family: "Courier New", monospace; }
+        .badge {
+            display: inline-block;
+            padding: 2px 8px;
+            border-radius: 4px;
+            font-size: 11px;
+            font-weight: 700;
+            white-space: nowrap;
+        }
+        .kind-alias { background: #f3e8fa; color: #8e44ad; }
+        .kind-model { background: #eaf2f8; color: #2980b9; }
+        .status-ok { background: #e8f6ee; color: #1e8449; }
+        .status-hidden { background: #f2f3f4; color: #7f8c8d; }
+        .status-shadowed { background: #fef5e7; color: #b9770e; }
+        .status-offline { background: #fdedec; color: #c0392b; }
+        .settings { color: #555; font-size: 12px; }
+        .settings div { white-space: nowrap; }
+        .none { color: #bdc3c7; }
+        .empty { padding: 30px; text-align: center; color: #7f8c8d; }
+        tr.model-row { cursor: pointer; }
+        tr.model-row td:first-child .name::before { content: "▸ "; color: #95a5a6; }
+        tr.model-row.open td:first-child .name::before { content: "▾ "; }
+        tr.connect-row { display: none; }
+        tr.connect-row.open { display: table-row; }
+        tr.connect-row td { background: #fafbfc; padding: 14px 20px 18px; }
+        tr.connect-row:hover { background: none; box-shadow: none; }
+        .connect { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+        .connect h3 { font-size: 13px; color: #2c3e50; margin-bottom: 6px; }
+        .connect .note { color: #7f8c8d; font-size: 12px; margin-bottom: 6px; }
+        .connect .warn { color: #b9770e; font-size: 12px; margin-bottom: 6px; }
+        .kv { display: grid; grid-template-columns: max-content 1fr max-content; gap: 4px 10px; align-items: center; font-size: 12px; }
+        .kv .k { color: #7f8c8d; }
+        .kv code {
+            font-family: "Courier New", monospace;
+            background: white;
+            border: 1px solid #e1e6ea;
+            border-radius: 4px;
+            padding: 2px 6px;
+            overflow-wrap: anywhere;
+        }
+        button.copy {
+            border: 1px solid #d5dbe0;
+            background: white;
+            border-radius: 4px;
+            padding: 2px 8px;
+            font-size: 11px;
+            cursor: pointer;
+            color: #34495e;
+        }
+        button.copy:hover { background: #eaf2f8; }
+        button.copy.done { background: #e8f6ee; color: #1e8449; border-color: #a9dfbf; }
+        button.copy-all {
+            margin-top: 14px;
+            padding: 7px 14px;
+            font-size: 13px;
+            font-weight: 600;
+            background: #3498db;
+            color: white;
+            border-color: #3498db;
+        }
+        button.copy-all:hover { background: #2980b9; }
+        pre.copy-text { display: none; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <div class="header-content">
+                <div class="brand">
+                    <a href="/" class="logo-link" title="Back to homepage">
+                        <img src="/static/llama.png" alt="LLM Proxy Logo" class="logo">
+                    </a>
+                    <h1>Models</h1>
+                </div>
+                <div class="stats">
+                    <span class="stat">{{.Aliases}} aliases</span>
+                    <span class="stat">{{.Listed}} listed models</span>
+                    <span class="stat">{{.Hidden}} hidden</span>
+                </div>
+                <div class="nav"><a href="/">Home</a><a href="/logs">Logs</a></div>
+            </div>
+        </header>
+
+        <div class="panel">
+            <div class="backends">
+                {{range .Backends}}
+                <div class="backend{{if not .Reachable}} down{{end}}">
+                    <div class="name">{{.Name}}</div>
+                    <div class="meta">{{.Type}} · {{if .Reachable}}{{.ModelCount}} model{{if ne .ModelCount 1}}s{{end}}{{else}}unreachable{{end}}</div>
+                    {{if .Error}}<div class="err">{{.Error}}</div>{{end}}
+                </div>
+                {{end}}
+            </div>
+        </div>
+
+        <div class="panel controls">
+            <input type="search" id="filter" placeholder="Filter by name, backend or status…" autofocus>
+            <label><input type="checkbox" id="show-hidden"> Show hidden models</label>
+            {{if .FetchedAt}}<span class="fetched">Model lists fetched {{.FetchedAt}}</span>{{end}}
+        </div>
+
+        <div class="table-container">
+            {{if .Rows}}
+            <table>
+                <thead>
+                    <tr>
+                        <th>Name</th>
+                        <th>Kind</th>
+                        <th>Backend</th>
+                        <th>Status</th>
+                        <th>Context</th>
+                        <th>Details</th>
+                        <th>Settings</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {{range .Rows}}
+                    <tr class="model-row{{if .Alias}} is-alias{{end}}{{if eq .StatusClass "hidden"}} is-hidden{{end}}" data-hidden="{{if eq .StatusClass "hidden"}}1{{end}}" title="Click for connection details">
+                        <td>
+                            <div class="name">{{.Name}}</div>
+                            {{if .Upstream}}<div class="upstream">→ {{.Upstream}}</div>{{end}}
+                        </td>
+                        <td>{{if .Alias}}<span class="badge kind-alias">alias</span>{{else}}<span class="badge kind-model">model</span>{{end}}</td>
+                        <td>{{.Backend}} <span class="upstream">{{.BackendType}}</span></td>
+                        <td><span class="badge status-{{.StatusClass}}">{{.Status}}</span></td>
+                        <td class="mono">{{if .Context}}{{.Context}}{{else}}<span class="none">—</span>{{end}}</td>
+                        <td>{{if or .Family .Params .Quant}}{{.Family}}{{if .Params}} · {{.Params}}{{end}}{{if .Quant}} · {{.Quant}}{{end}}{{else}}<span class="none">—</span>{{end}}</td>
+                        <td class="settings">{{range .Settings}}<div>{{.}}</div>{{else}}<span class="none">—</span>{{end}}</td>
+                    </tr>
+                    <tr class="connect-row" data-hidden="{{if eq .StatusClass "hidden"}}1{{end}}">
+                        <td colspan="7">
+                            <div class="connect">
+                                <div>
+                                    <h3>Through the proxy</h3>
+                                    {{if .ProxyNote}}<div class="warn">{{.ProxyNote}}</div>{{end}}
+                                    {{if .ProxyModel}}
+                                    <div class="kv">
+                                        <span class="k">Model</span><code>{{.ProxyModel}}</code><button class="copy" data-copy="{{.ProxyModel}}">Copy</button>
+                                        <span class="k">OpenAI base URL</span><code>{{.ProxyOpenAI}}</code><button class="copy" data-copy="{{.ProxyOpenAI}}">Copy</button>
+                                        <span class="k">Ollama base URL</span><code>{{.ProxyOllama}}</code><button class="copy" data-copy="{{.ProxyOllama}}">Copy</button>
+                                    </div>
+                                    {{end}}
+                                </div>
+                                <div>
+                                    <h3>Direct to {{.Backend}}</h3>
+                                    <div class="note">Bypasses the proxy's logging and per-model settings.</div>
+                                    {{if .DirectOpenAI}}
+                                    <div class="kv">
+                                        <span class="k">Model</span><code>{{.DirectModel}}</code><button class="copy" data-copy="{{.DirectModel}}">Copy</button>
+                                        <span class="k">OpenAI base URL</span><code>{{.DirectOpenAI}}</code><button class="copy" data-copy="{{.DirectOpenAI}}">Copy</button>
+                                        {{if .DirectOllama}}<span class="k">Ollama base URL</span><code>{{.DirectOllama}}</code><button class="copy" data-copy="{{.DirectOllama}}">Copy</button>{{end}}
+                                    </div>
+                                    {{end}}
+                                </div>
+                            </div>
+                            <pre class="copy-text">{{.CopyText}}</pre>
+                            <button class="copy copy-all">📋 Copy for agent</button>
+                        </td>
+                    </tr>
+                    {{end}}
+                </tbody>
+            </table>
+            {{else}}
+            <div class="empty">No aliases configured and no backend is serving any models.</div>
+            {{end}}
+        </div>
+    </div>
+    <script>
+        (function () {
+            var filter = document.getElementById('filter');
+            var showHidden = document.getElementById('show-hidden');
+            var rows = document.querySelectorAll('tbody tr.model-row');
+            function apply() {
+                var q = filter.value.toLowerCase();
+                rows.forEach(function (row) {
+                    var details = row.nextElementSibling;
+                    var hiddenOK = showHidden.checked || !row.dataset.hidden;
+                    var text = row.textContent + ' ' + details.textContent;
+                    var match = !q || text.toLowerCase().indexOf(q) !== -1;
+                    var show = hiddenOK && match;
+                    row.style.display = show ? '' : 'none';
+                    details.style.display = show ? '' : 'none';
+                });
+            }
+            rows.forEach(function (row) {
+                row.addEventListener('click', function () {
+                    row.classList.toggle('open');
+                    row.nextElementSibling.classList.toggle('open');
+                });
+            });
+            function copy(text, button) {
+                function done() {
+                    var label = button.textContent;
+                    button.classList.add('done');
+                    button.textContent = 'Copied';
+                    setTimeout(function () { button.classList.remove('done'); button.textContent = label; }, 1200);
+                }
+                if (navigator.clipboard && window.isSecureContext) {
+                    navigator.clipboard.writeText(text).then(done);
+                    return;
+                }
+                // Plain http on the LAN has no Clipboard API.
+                var ta = document.createElement('textarea');
+                ta.value = text;
+                ta.style.position = 'fixed';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.select();
+                document.execCommand('copy');
+                document.body.removeChild(ta);
+                done();
+            }
+            document.querySelectorAll('button.copy').forEach(function (button) {
+                button.addEventListener('click', function (e) {
+                    e.stopPropagation();
+                    var text = button.dataset.copy;
+                    if (button.classList.contains('copy-all')) {
+                        text = button.parentElement.querySelector('pre.copy-text').textContent;
+                    }
+                    copy(text, button);
+                });
+            });
+            filter.addEventListener('input', apply);
+            showHidden.addEventListener('change', apply);
+            apply();
+        })();
+    </script>
+</body>
+</html>

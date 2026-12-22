@@ -470,3 +470,64 @@ func TestNewRouterFromConfigAllowedModels(t *testing.T) {
 		t.Fatalf("all Allowed = %v, want nil (everything allowed)", r.backends[1].Allowed)
 	}
 }
+
+func TestRouterInventory(t *testing.T) {
+	f := newRouterFixture(t, map[string]config.AliasConfig{
+		"house":   {Backend: "a", Model: "gemma4"},
+		"offline": {Backend: "b", Model: "not-running"},
+	})
+	f.router.backends[1].Allowed = map[string]bool{"shared": true, "qwen4": true}
+	f.router.byName["b"] = f.router.backends[1]
+	f.a.setModels("gemma4", "shared")
+	f.b.setModels("shared", "qwen4", "big-fp16")
+
+	inv := f.router.Inventory(context.Background())
+
+	if len(inv.Aliases) != 2 {
+		t.Fatalf("Aliases = %+v", inv.Aliases)
+	}
+	if a := inv.Aliases[0]; a.Name != "house" || !a.Live || a.BackendName != "a" || a.Model != "gemma4" || a.Info.ContextLength != 8192 {
+		t.Fatalf("house = %+v", a)
+	}
+	if a := inv.Aliases[1]; a.Name != "offline" || a.Live {
+		t.Fatalf("offline = %+v, want not live", a)
+	}
+
+	type row struct {
+		backend, name string
+		allowed       bool
+		shadowedBy    string
+	}
+	var got []row
+	for _, m := range inv.Models {
+		got = append(got, row{m.BackendName, m.Name, m.Allowed, m.ShadowedBy})
+	}
+	want := []row{
+		{"a", "gemma4", true, ""},
+		{"a", "shared", true, ""},
+		{"b", "shared", true, "a"},
+		{"b", "qwen4", true, ""},
+		{"b", "big-fp16", false, ""},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Models =\n%+v\nwant\n%+v", got, want)
+	}
+
+	if len(inv.Backends) != 2 || !inv.Backends[0].Reachable || inv.Backends[1].ModelCount != 3 {
+		t.Fatalf("Backends = %+v", inv.Backends)
+	}
+}
+
+func TestRouterInventoryReportsUnreachableBackend(t *testing.T) {
+	f := newRouterFixture(t, nil)
+	f.a.listErr = errors.New("connection refused")
+	f.b.setModels("qwen4")
+
+	inv := f.router.Inventory(context.Background())
+	if a := inv.Backends[0]; a.Reachable || a.Error != "connection refused" || a.ModelCount != 0 {
+		t.Fatalf("a status = %+v", a)
+	}
+	if b := inv.Backends[1]; !b.Reachable || b.Error != "" || b.ModelCount != 1 {
+		t.Fatalf("b status = %+v", b)
+	}
+}

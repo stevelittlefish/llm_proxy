@@ -20,6 +20,10 @@ cleanup_interval = 5
 type = "openai"
 endpoint = "http://localhost:8008"
 timeout = 300
+# Optional: the address other machines use to reach this backend directly,
+# shown on the /models page. Set it when endpoint is only reachable from
+# the proxy, such as a Docker service name. Defaults to endpoint.
+# public_endpoint = "http://my-server.lan:8008"
 # Optional: only list and route these exact model names by name (aliases
 # can still point at any model). Omit to allow every model.
 # allowed_models = ["gemma4-31b"]

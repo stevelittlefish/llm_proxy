@@ -90,7 +90,7 @@ Server-wide options (`[server]`, `[database]`) follow the same steps on their ow
 - Preserve the two frontend API surfaces:
   - Ollama-compatible: `/api/generate`, `/api/chat`, `/api/tags`, `/api/show`
   - OpenAI-compatible: `/v1/chat/completions`, `/v1/models`
-- Preserve the web/API utility routes: `/`, `/logs`, `/logs/details`, `/logs/download`, `/api/logs`, `/api/logs/{id}`, and `/health`.
+- Preserve the web/API utility routes: `/`, `/models`, `/logs`, `/logs/details`, `/logs/download`, `/api/logs`, `/api/logs/{id}`, and `/health`.
 - OpenAI backend support lives in `backend/openai.go`; OpenAI-compatible frontend support lives in `handlers/openai_frontend.go`.
 - Text injection and tool blacklist behavior apply to both chat frontend endpoints: `/api/chat` and `/v1/chat/completions`.
 - Per-model settings are matched by exact backend + model name; a model without a settings block gets `config.DefaultModelSettings()`.

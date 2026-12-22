@@ -70,6 +70,7 @@ type Router struct {
 
 	mu         sync.Mutex
 	live       map[string][]models.ModelInfo // backend name -> live models
+	liveErrs   map[string]error              // backend name -> last list error
 	fetchedAt  time.Time
 	refreshing bool // a background refresh is running
 
@@ -230,10 +231,10 @@ func (r *Router) cachedModels(ctx context.Context) map[string][]models.ModelInfo
 }
 
 func (r *Router) backgroundRefresh(ctx context.Context) {
-	live := r.fetchAll(ctx)
+	live, errs := r.fetchAll(ctx)
 
 	r.mu.Lock()
-	r.live = live
+	r.live, r.liveErrs = live, errs
 	r.fetchedAt = r.now()
 	r.refreshing = false
 	done := r.refreshDone
@@ -257,20 +258,21 @@ func (r *Router) freshModels(ctx context.Context, maxAge time.Duration) map[stri
 
 	// Fetch without holding the lock, so cached readers aren't blocked.
 	// Concurrent misses may fetch in parallel; that's harmless.
-	live := r.fetchAll(ctx)
+	live, errs := r.fetchAll(ctx)
 
 	r.mu.Lock()
-	r.live = live
+	r.live, r.liveErrs = live, errs
 	r.fetchedAt = r.now()
 	r.mu.Unlock()
 	return live
 }
 
-func (r *Router) fetchAll(ctx context.Context) map[string][]models.ModelInfo {
+func (r *Router) fetchAll(ctx context.Context) (map[string][]models.ModelInfo, map[string]error) {
 	// Don't let one client hanging up leave everyone with empty cached lists.
 	ctx = context.WithoutCancel(ctx)
 
 	results := make([][]models.ModelInfo, len(r.backends))
+	errs := make([]error, len(r.backends))
 	var wg sync.WaitGroup
 	for i, b := range r.backends {
 		wg.Add(1)
@@ -281,6 +283,7 @@ func (r *Router) fetchAll(ctx context.Context) map[string][]models.ModelInfo {
 			resp, err := b.Backend.ListModels(fetchCtx)
 			if err != nil {
 				log.Printf("Backend %q: listing models failed: %v", b.Name, err)
+				errs[i] = err
 				return
 			}
 			results[i] = resp.Models
@@ -289,10 +292,14 @@ func (r *Router) fetchAll(ctx context.Context) map[string][]models.ModelInfo {
 	wg.Wait()
 
 	live := make(map[string][]models.ModelInfo, len(r.backends))
+	liveErrs := make(map[string]error)
 	for i, b := range r.backends {
 		live[b.Name] = results[i]
+		if errs[i] != nil {
+			liveErrs[b.Name] = errs[i]
+		}
 	}
-	return live
+	return live, liveErrs
 }
 
 func findModel(list []models.ModelInfo, name string) (models.ModelInfo, bool) {
@@ -309,4 +316,105 @@ func modelName(info models.ModelInfo) string {
 		return info.Name
 	}
 	return info.Model
+}
+
+// InventoryEntry describes one alias or one model a backend serves.
+type InventoryEntry struct {
+	// Name is what clients ask for: the alias, or the model's own name.
+	Name        string
+	Alias       bool
+	BackendName string
+	BackendType string
+	// Model is the upstream model name.
+	Model string
+	// Live: for an alias, whether its target is currently being served.
+	// Models in the inventory are always live.
+	Live bool
+	// Allowed is false for a model left out of its backend's allowed_models.
+	// Such models are hidden and refused by name. Aliases are always allowed.
+	Allowed bool
+	// ShadowedBy names the earlier backend that serves the same model name,
+	// so requests by name go there instead. Empty if this backend wins.
+	ShadowedBy string
+	// Info is the backend's own description of the model, if it's live.
+	Info models.ModelInfo
+}
+
+// BackendStatus reports the outcome of the last model list fetch.
+type BackendStatus struct {
+	Name       string
+	Type       string
+	Reachable  bool
+	Error      string
+	ModelCount int
+}
+
+// Inventory is everything the router knows about aliases, models and
+// backends, for display.
+type Inventory struct {
+	Aliases   []InventoryEntry // sorted by name
+	Models    []InventoryEntry // backend order, then the backend's own order
+	Backends  []BackendStatus  // config order
+	FetchedAt time.Time
+}
+
+// Inventory returns every alias and every model each backend serves,
+// including models hidden by allowed_models or shadowed by an earlier
+// backend. It uses the cached model lists like ListModels does.
+func (r *Router) Inventory(ctx context.Context) Inventory {
+	live := r.cachedModels(ctx)
+	r.mu.Lock()
+	liveErrs := r.liveErrs
+	fetchedAt := r.fetchedAt
+	r.mu.Unlock()
+
+	inv := Inventory{FetchedAt: fetchedAt}
+
+	aliasNames := make([]string, 0, len(r.aliases))
+	for name := range r.aliases {
+		aliasNames = append(aliasNames, name)
+	}
+	sort.Strings(aliasNames)
+	for _, name := range aliasNames {
+		a := r.aliases[name]
+		b := r.byName[a.Backend]
+		info, ok := findModel(live[a.Backend], a.Model)
+		inv.Aliases = append(inv.Aliases, InventoryEntry{
+			Name: name, Alias: true, BackendName: b.Name, BackendType: b.Type,
+			Model: a.Model, Live: ok, Allowed: true, Info: info,
+		})
+	}
+
+	// The first backend that serves and allows a name wins requests for it.
+	winner := make(map[string]string)
+	for _, b := range r.backends {
+		for _, info := range live[b.Name] {
+			name := modelName(info)
+			if _, taken := winner[name]; !taken && b.allows(name) {
+				winner[name] = b.Name
+			}
+		}
+	}
+
+	for _, b := range r.backends {
+		status := BackendStatus{Name: b.Name, Type: b.Type, Reachable: true, ModelCount: len(live[b.Name])}
+		if err := liveErrs[b.Name]; err != nil {
+			status.Reachable = false
+			status.Error = err.Error()
+		}
+		inv.Backends = append(inv.Backends, status)
+
+		for _, info := range live[b.Name] {
+			name := modelName(info)
+			entry := InventoryEntry{
+				Name: name, BackendName: b.Name, BackendType: b.Type,
+				Model: name, Live: true, Allowed: b.allows(name), Info: info,
+			}
+			if w, ok := winner[name]; ok && w != b.Name && entry.Allowed {
+				entry.ShadowedBy = w
+			}
+			inv.Models = append(inv.Models, entry)
+		}
+	}
+	return inv
 }

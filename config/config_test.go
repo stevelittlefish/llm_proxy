@@ -135,6 +135,7 @@ func TestLoadAllowedModels(t *testing.T) {
 type = "ollama"
 endpoint = "http://o"
 allowed_models = ["gemma4:31b", "hf.co/x/y:Q4_K_M"]
+public_endpoint = "http://ai.lemon.com:11434"
 
 [backends.vllm]
 type = "openai"
@@ -145,6 +146,9 @@ endpoint = "http://v"
 	}
 	if want := []string{"gemma4:31b", "hf.co/x/y:Q4_K_M"}; !reflect.DeepEqual(cfg.Backends["ollama"].AllowedModels, want) {
 		t.Fatalf("AllowedModels = %v, want %v", cfg.Backends["ollama"].AllowedModels, want)
+	}
+	if got := cfg.Backends["ollama"].PublicEndpoint; got != "http://ai.lemon.com:11434" {
+		t.Fatalf("PublicEndpoint = %q", got)
 	}
 	if cfg.Backends["vllm"].AllowedModels != nil {
 		t.Fatalf("AllowedModels when omitted = %v, want nil (all allowed)", cfg.Backends["vllm"].AllowedModels)

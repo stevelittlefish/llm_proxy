@@ -121,6 +121,7 @@ func main() {
 		}
 		webHandler.HomeHandler(w, r)
 	})
+	mux.Handle("/models", handlers.NewModelsPageHandler(router, cfg))
 	mux.HandleFunc("/logs", webHandler.IndexHandler)
 	mux.HandleFunc("/logs/details", webHandler.DetailsHandler)
 	mux.HandleFunc("/logs/download", webHandler.DownloadHandler)

@@ -237,6 +237,7 @@ Each `[backends.<name>]` section describes one upstream server. The name is your
   - For llama.cpp: typically `http://localhost:8080`
   - For Ollama: typically `http://localhost:11434`
 - `timeout`: Request timeout in seconds (default: `300`)
+- `public_endpoint`: Optional address clients elsewhere on the network use to reach this backend directly, shown on the `/models` page. Set it when `endpoint` only works from the proxy, such as a Docker service name. Defaults to `endpoint`.
 - `allowed_models`: Optional list of exact model names this backend may list and serve by name. When set, every other model on the backend is hidden from `/v1/models` and `/api/tags`, and requesting it by name gets a `404`. Aliases are not restricted by it, and can point at any model the backend serves. Omit it to allow everything; an empty list is rejected.
 
 ```toml
@@ -506,6 +507,7 @@ The proxy implements the following basic OpenAI API endpoints:
 ### Web UI Endpoints
 
 - `GET /` - Home page with configuration overview
+- `GET /models` - Table of every alias and every model on every backend, including models hidden by `allowed_models` and backends that are down. Click a row for how to connect through the proxy and directly, and a "Copy for agent" button that copies those details as plain text
 - `GET /logs` - Paginated list of all requests/responses
 - `GET /logs/details?id=<id>` - Detailed view of a specific request
 - `GET /logs/download?id=<id>` - Download one complete log entry as Markdown for debugging
@@ -596,11 +598,13 @@ llm_proxy/
 │   ├── stream_override.go  # Backend streaming override
 │   ├── model_settings.go   # Per-model settings lookup
 │   ├── home_data.go        # Home page configuration summary
+│   ├── models_page.go      # /models page: all models and how to connect
 │   ├── logs_api.go         # /api/logs JSON handlers
 │   ├── web.go              # Web UI handlers
 │   ├── static/             # Embedded static assets
 │   └── templates/          # HTML templates for web UI
 │       ├── home.html       # Configuration overview
+│       ├── models.html     # Models table
 │       ├── logs.html       # Request logs list
 │       └── details.html    # Request details view
 ├── models/
