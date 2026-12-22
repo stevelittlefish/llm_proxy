@@ -1,101 +1,160 @@
-# TODO: Multi-Backend & Role-Based Alias Routing
+# TODO: Multiple backends, aliases and per-model settings
 
-## Goal
+## Why
 
-Turn `llm_proxy` into a single central LLM gateway for the local network so every client (Raspberry Pi signs, coding agents across machines, song generators, Home Assistant, Open WebUI, etc.) points to one permanent endpoint and requests **role-based aliases** (e.g. `general`, `coding`, `fast`) instead of specific model names or backend ports.
+Every client on the network (LemonChat, Home Assistant, coding agents,
+Pi, Slot VC, Musical Wallpaper Factory, ad hoc apps…) currently has a
+model name and server hardcoded. Swapping a model on any box means
+editing dozens of places.
 
-When swapping models or taking a server down (e.g. stopping Gemma 4 on `seaslug` to test Qwen 4, or shifting traffic to `ai3`), updating one `config.toml` and restarting `llm_proxy` should keep every device on the network working with zero client reconfiguration.
+Goal: every client points at the proxy once, and from then on model
+swaps are a `config.toml` edit plus a proxy restart.
 
-## Constraints & Non-Goals
+## Decisions
 
-- **No live config reloading / file watching:** Config is loaded once at startup. Editing `config.toml` and restarting the service/container is the expected and desired workflow.
-- **Backward compatibility:** Existing single-`[backend]` `config.toml` files must keep working unchanged.
-- **Offline-first & pure Go:** Keep `CGO_ENABLED=0` and zero external/cloud dependencies.
+- **Config is read at startup only.** Restart to apply changes. No file
+  watching or live reload, so half-edited config is never picked up.
+- **Several named backends**, each with its own `type` and `endpoint`.
+  Only two types: `openai` (vLLM, llama.cpp, Gufo, anything speaking the
+  OpenAI API) and `ollama`. Mixed types are normal.
+- **Aliases** (e.g. `house`, `coding-big`, `coding-fast`) each point at
+  exactly **one** backend and model. No fallback targets.
+- **Real model names pass through.** A request for a name that isn't an
+  alias goes to whichever backend is currently serving that exact name.
+  If several backends serve it, the first one in config order wins. If
+  none serve it, the request fails. No fallback, ever, for real names.
+- **The proxy finds live models by asking the backends**, because models
+  get swapped on a box without the proxy config changing. Fetch every
+  backend's model list in parallel with a short connect timeout, cache it
+  for a few seconds, and refetch once on a cache miss before giving up.
+- **Model lists** (`/v1/models`, `/api/tags`): aliases first, then every
+  real model currently online across all backends. Hide an alias whose
+  target isn't currently being served. Backends that are down just
+  contribute nothing; they don't fail the whole list.
+- **Responses echo the model name the client asked for** (alias or real).
+  The proxy's own logs record the alias, the backend and the upstream
+  model.
+- **Request tweaks are per backend + model**, matched by exact model name:
+  `gemma_4_fix`, `force_prompt_cache`, `tool_blacklist`,
+  `chat_text_injection`, `stream_override`, max-tokens sanitization and
+  the Ollama thinking override. A model with no settings block gets no
+  tweaks. The global tweak sections go away.
+- **The old config format is not supported.** At startup, detect the old
+  sections (`[backend]`, `[backend_openai]`, the global tweak sections),
+  refuse to start, and point at a migration section in the README. If
+  it's cheap, also print a suggested new-format config translated from
+  the old one. Keep that in one isolated function; no compatibility
+  layer anywhere else.
 
----
-
-## Proposed `config.toml` Shape
+## Proposed config shape (a first draft, expect changes)
 
 ```toml
-# Named backends (replaces single [backend] when routing to multiple servers)
+[server]
+host = "0.0.0.0"
+port = 11434
+
+[database]
+path = "./data/llm_proxy.db"
+
+# Backends, in priority order for real-name lookups.
 [backends.seaslug]
 type = "openai"
-endpoint = "http://seaslug.ai:8008"
+endpoint = "http://seaslug:8008"
 timeout = 300
-force_prompt_cache = false
-gemma_4_fix = true
 
-[backends.ai3]
+[backends.strix]
 type = "openai"
-endpoint = "http://ai3.lemon.com:8080"
-timeout = 300
+endpoint = "http://strix:8080"
+
+[backends.ollama]
+type = "ollama"
+endpoint = "http://ollama-box:11434"
+
+# Aliases: one target each.
+[aliases]
+house       = { backend = "seaslug", model = "qwen4-32b" }
+coding-big  = { backend = "strix",   model = "some-moe-coder" }
+coding-fast = { backend = "ollama",  model = "qwen4:8b" }
+
+# Per-model settings live under their backend. Exact name match.
+# Nesting it this way leaves room for later inheritance:
+# global defaults -> [backends.x] -> [backends.x.models."y"].
+[backends.seaslug.models."gemma4-31b"]
+gemma_4_fix = true
 force_prompt_cache = true
-gemma_4_fix = false
+tool_blacklist = []
+stream_override = "passthrough"      # passthrough | always | never
+max_tokens_policy = "preserve"       # preserve | drop | drop_above
+max_tokens_limit = 0
 
-# Role-based model aliases with ordered fallback targets
-[aliases.general]
-targets = [
-  { backend = "seaslug", model = "gemma4-31b" },
-  { backend = "ai3" }, # omit model to auto-use the backend's active model
-]
+[backends.seaslug.models."gemma4-31b".chat_text_injection]
+text = "/nothink"
+mode = "last"                        # first | last | system
 
-[aliases.coding]
-targets = [
-  { backend = "ai3" },
-  { backend = "seaslug", model = "gemma4-31b" },
-]
-
-[aliases.fast]
-targets = [
-  { backend = "seaslug", model = "gemma4-31b" },
-  { backend = "ai3" },
-]
+[backends.ollama.models."qwen4:8b"]
+ollama_thinking = "off"              # passthrough | off | on
 ```
 
-*(Exact TOML key names can be refined during implementation while keeping strict unknown-key rejection in `config.Load`.)*
+## Checklist
 
----
+### Config (`config/`)
+- [ ] New `Config` shape: `[backends.<name>]`, `[aliases]`,
+      `[backends.<name>.models."<model>"]`. Keep the strict rejection of
+      unknown keys.
+- [ ] Validate: at least one backend, valid types, aliases reference
+      existing backends, enum values inside model settings are valid.
+- [ ] Preserve backend order from the file (TOML maps are unordered, so
+      read the key order from the decoder metadata).
+- [ ] Detect the old format and fail with a helpful message and a README
+      link (and optionally a printed translation).
+- [ ] Tests: loading the new format, defaults, invalid values, unknown
+      alias backend, old-format detection.
 
-## Implementation Checklist
+### Routing (`backend/`)
+- [ ] A router that implements `backend.Backend` and owns the named
+      backends, so handlers keep talking to a single `Backend`.
+- [ ] Resolution: alias → (backend, model); otherwise look the real name
+      up in the live model lists (first backend in config order); else
+      return a "model not found" error.
+- [ ] Live model list cache: parallel fetch, short connect timeout
+      (separate from the long generation timeout), TTL of a few seconds,
+      refetch once on a miss.
+- [ ] Rewrite the outbound model to the upstream name; rewrite the
+      response chunks back to the name the client asked for.
+- [ ] `ListModels`: live aliases first, then the merged real models.
+- [ ] `ShowModel`: resolve, then delegate to the target backend using
+      the upstream name.
 
-### 1. Configuration & Validation (`config/config.go`, `config/config_test.go`)
-- [ ] Add `[backends.<name>]` map supporting `type`, `endpoint`, `timeout`, and per-backend overrides (`force_prompt_cache`, `gemma_4_fix`, `tool_blacklist`, `chat_text_injection`, `request_sanitization`, `stream_override`, `ollama_overrides`), inheriting top-level defaults when unset.
-- [ ] Add `[aliases.<name>]` map with an ordered `targets` list (`backend`, optional `model`).
-- [ ] Keep legacy single `[backend]` mode working when `[backends]` / `[aliases]` are not defined; reject invalid combinations (e.g. alias referencing an unknown backend, empty `targets`, invalid backend type).
-- [ ] Add config option for unknown incoming model names (e.g. `routing.unknown_model_policy = "error" | "default_alias"` + `routing.default_alias`).
-- [ ] Add config option for whether `/v1/models` and `/api/tags` list aliases only or also raw upstream models (default: aliases only when `[aliases]` is configured).
-- [ ] Add unit tests in `config/config_test.go` covering legacy single-backend config, multi-backend + aliases config, defaults, and invalid-config rejection.
+### Per-model settings (`handlers/`, `backend/`)
+- [ ] Look up the settings for the resolved (backend, model) and apply
+      them instead of the global config, across `/v1/chat/completions`,
+      `/api/chat` and `/api/generate`. Handlers will need the resolution
+      result before mutating the request, so routing has to be exposed
+      to them, not hidden entirely inside the router.
+- [ ] `gemma_4_fix` and `force_prompt_cache` become per-request options
+      rather than `OpenAIBackend` constructor arguments.
+- [ ] Spy-backend parity tests across the three endpoints showing a
+      setting applies only to its model.
 
-### 2. Multi-Backend Router & Failover (`backend/`)
-- [ ] Add a router implementation (e.g. `backend/router.go`) that wraps the named `backend.Backend` instances.
-- [ ] Resolve incoming `req.Model` via `[aliases]` and rewrite the outbound model name to the chosen target's `model`:
-  - If `target.model` is set, use it.
-  - If `target.model` is omitted, discover the backend's currently loaded model (from `/v1/models` or `/api/tags`, cached briefly or refreshed on failure).
-  - Ensure `req.OpenAIRaw["model"]` is also rewritten for `/v1/chat/completions` passthrough requests.
-- [ ] Implement ordered failover across `targets`:
-  - Fail over on connection errors (refused, unreachable, DNS), connect timeouts, HTTP 5xx, or 404 model-not-found *before* any response chunks have been streamed to the client.
-  - Use a short dial/connect timeout (separate from full generation timeout) so failover to a healthy backup server is fast when the primary is shut down.
-  - Do not retry mid-stream once bytes have been sent to the client.
-- [ ] Return the client's requested alias name in response payloads where appropriate so strict clients don't reject mismatched model names.
-- [ ] Implement `ListModels` and `ShowModel` on the router:
-  - Advertise all configured aliases on both `/v1/models` and `/api/tags`.
-  - Pull metadata (`max_model_len` / `context_length`) from the first healthy target for each alias; if all targets for an alias are temporarily down, still return a minimal entry rather than failing the whole `/v1/models` call.
+### Logging and UI
+- [ ] Store the backend name and the upstream model alongside the
+      requested model (add columns with a migration that tolerates
+      existing databases).
+- [ ] Show them in `/logs`, `/logs/details` and `/api/logs`.
+- [ ] Home page: list the backends, aliases and per-model settings.
 
-### 3. Handler Parity, Per-Backend Mutations & Logging (`handlers/`, `database/`, `main.go`)
-- [ ] Ensure per-backend request mutations (`tool_blacklist`, `chat_text_injection`, `request_sanitization`, `stream_override`, `ollama_overrides`, `gemma_4_fix`) are applied using the **resolved target backend's** effective config—not just global config—across all three endpoints (`/v1/chat/completions`, `/api/chat`, `/api/generate`).
-- [ ] Record the resolved backend name, upstream model, and failover status in stdout logs and SQLite logs (and show them in `/logs`, `/logs/details`, and `/api/logs`) so it's clear which server handled each request.
-- [ ] Update the Web UI home page (`/`) in `main.go` and `handlers/templates/home.html` to display the configured backends and alias routing table when multi-backend mode is active.
+### Docs
+- [ ] Rewrite `config.toml.example` in the new format.
+- [ ] README: the new configuration section, and a "Migrating from the
+      single-backend config" section that the startup error links to.
+- [ ] Update `AGENTS.md` and `DOCKER.md` to match.
 
-### 4. Tests & Documentation
-- [ ] Add `backend/router_test.go` covering alias rewriting, auto-model discovery, ordered failover (primary down → backup succeeds), all-targets-down error handling, and `/v1/models` + `/api/tags` + `/api/show` synthesis.
-- [ ] Add cross-endpoint spy-backend parity tests (`openai_chat`, `ollama_chat`, `ollama_generate`) verifying alias routing and per-backend feature overrides.
-- [ ] Run `CGO_ENABLED=0 go test ./...` and verify all existing and new tests pass.
-- [ ] Update `config.toml.example`, `README.md`, and `AGENTS.md` to document the multi-backend and alias configuration.
+## Wishlist (not now)
 
----
-
-## Open Decisions to Confirm Before Coding
-
-1. **Unknown model names:** If a client asks for a model name not in `[aliases]`, should the proxy return an error (400/404) or fall back to a configured `default` alias?
-2. **Response model field:** Should `/v1/chat/completions` and `/api/chat` echo back the requested alias (e.g. `"general"`) or the actual upstream model name (e.g. `"gemma4-31b"`)? (Echoing the alias is safest for clients that validate it, while logging the real upstream model in SQLite.)
-3. **Model discovery exposure:** Should `/v1/models` and `/api/tags` show *only* configured aliases by default, or optionally include direct upstream model names too?
+- Inheritance for settings: global defaults → per backend → per model.
+- Pattern or prefix matching for per-model settings (e.g. any `gemma4*`).
+- Fallback targets for aliases.
+- A custom response field or endpoint exposing the real upstream model
+  for internal tooling.
+- A way to target a specific backend when several serve the same model
+  name (e.g. `strix/qwen4`).
