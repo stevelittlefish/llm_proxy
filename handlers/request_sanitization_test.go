@@ -74,8 +74,8 @@ func TestRequestSanitizationDropsExcessiveMaxTokens(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			backend, db, cfg := newSanitizationTest(t)
-			cfg.RequestSanitization.MaxTokensPolicy = "drop_above"
-			cfg.RequestSanitization.MaxTokensLimit = 100
+			testSettings(cfg).MaxTokensPolicy = "drop_above"
+			testSettings(cfg).MaxTokensLimit = 100
 
 			rec := serveSanitizationRequest(t, tt.endpoint, backend, db, cfg, 101)
 			if rec.Code != http.StatusOK {
@@ -100,8 +100,8 @@ func TestRequestSanitizationPreservesAllowedMaxTokens(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			backend, db, cfg := newSanitizationTest(t)
-			cfg.RequestSanitization.MaxTokensPolicy = "drop_above"
-			cfg.RequestSanitization.MaxTokensLimit = 100
+			testSettings(cfg).MaxTokensPolicy = "drop_above"
+			testSettings(cfg).MaxTokensLimit = 100
 
 			rec := serveSanitizationRequest(t, tt.endpoint, backend, db, cfg, 100)
 			if rec.Code != http.StatusOK {
@@ -126,7 +126,7 @@ func TestRequestSanitizationAlwaysDropsMaxTokens(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			backend, db, cfg := newSanitizationTest(t)
-			cfg.RequestSanitization.MaxTokensPolicy = "drop"
+			testSettings(cfg).MaxTokensPolicy = "drop"
 
 			rec := serveSanitizationRequest(t, tt.endpoint, backend, db, cfg, 10)
 			if rec.Code != http.StatusOK {
@@ -151,15 +151,7 @@ func newSanitizationTest(t *testing.T) (*sanitizationSpyBackend, *database.DB, *
 		}
 	})
 
-	cfg := &config.Config{
-		Server: config.ServerConfig{
-			Host: "127.0.0.1",
-			Port: 11434,
-		},
-		Backend: config.BackendConfig{
-			Type: "ollama",
-		},
-	}
+	cfg := newTestConfig("ollama")
 
 	return &sanitizationSpyBackend{}, db, cfg
 }

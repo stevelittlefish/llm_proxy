@@ -69,10 +69,12 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	originalLastMessage := lastMessageContent(req.Messages)
 	originalMessages := cloneMessages(req.Messages)
 
-	applyChatRequestSanitization(&req, h.config)
-	applyChatFeatures(&req, h.config)
+	settings := requestSettings(h.config, req.Model)
+	req.Proxy = proxyOptions(settings)
+	applyChatRequestSanitization(&req, settings, h.config.Server.Verbose)
+	applyChatFeatures(&req, settings, h.config.Server.Verbose)
 	clientWantsStream := req.Stream
-	req.Stream = resolveStream(clientWantsStream, h.config)
+	req.Stream = resolveStream(clientWantsStream, settings)
 
 	// Log request messages if enabled
 	if h.config.Server.LogMessages {
@@ -241,7 +243,7 @@ func (h *ChatHandler) logRequest(startTime time.Time, model string, stream bool,
 		StatusCode:       statusCode,
 		LatencyMs:        latency,
 		Stream:           stream,
-		BackendType:      h.config.Backend.Type,
+		BackendType:      primaryBackendType(h.config),
 		Error:            errMsg,
 		FrontendURL:      fmt.Sprintf("http://%s:%d/api/chat", h.config.Server.Host, h.config.Server.Port),
 		BackendURL:       backendURL,
@@ -267,7 +269,7 @@ func (h *ChatHandler) logInvalidRequest(startTime time.Time, frontendReq string,
 		Method:          "POST",
 		StatusCode:      http.StatusBadRequest,
 		LatencyMs:       time.Since(startTime).Milliseconds(),
-		BackendType:     h.config.Backend.Type,
+		BackendType:     primaryBackendType(h.config),
 		Error:           errMsg,
 		FrontendURL:     fmt.Sprintf("http://%s:%d/api/chat", h.config.Server.Host, h.config.Server.Port),
 		FrontendRequest: frontendReq,

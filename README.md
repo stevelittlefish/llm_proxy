@@ -20,6 +20,7 @@ The main motivation for creating this was to get the Home Assistant Ollama integ
 - **Request Sanitization** - Drop problematic maximum-token parameters from incoming requests
 - **Docker Support** - Production-ready Docker images with health checks
 - **Minimal Dependencies** - Uses Go plus TOML parsing and a pure-Go SQLite driver; no C compiler is required
+- **Per-Model Settings** - Request tweaks are configured per backend and model
 - **Highly Configurable** - Fine-tune logging, timeouts, CORS, database cleanup, and more
 
 ## Quick Start with Docker
@@ -154,50 +155,46 @@ See [DOCKER.md](DOCKER.md) for Docker and Docker Compose installation instructio
 
 ## Configuration
 
-Create a `config.toml` file based on the provided example:
+Create a `config.toml` file based on `config.toml.example`. The config is read once at startup: edit it and restart the proxy to apply changes.
 
 ```toml
 [server]
 host = "0.0.0.0"
 port = 11434
-enable_cors = false
-log_messages = true
-log_raw_requests = false
-log_raw_responses = false
-verbose = false
-
-[backend]
-type = "openai"
-endpoint = "http://localhost:8008"
-timeout = 300
-tool_blacklist = []
-
-[backend_openai]
-force_prompt_cache = false
 
 [database]
 path = "./data/llm_proxy.db"
-max_requests = 100
-cleanup_interval = 5
 
-[request_sanitization]
-max_tokens_policy = "preserve"
-max_tokens_limit = 0
+# One section per upstream server, in priority order.
+[backends.seaslug]
+type = "openai"
+endpoint = "http://seaslug:8008"
+timeout = 300
 
-[chat_text_injection]
-enabled = false
+[backends.ollama]
+type = "ollama"
+endpoint = "http://ollama-box:11434"
+
+# Stable names for clients, each pointing at one backend and model.
+[aliases]
+house = { backend = "seaslug", model = "gemma4-31b" }
+coding-fast = { backend = "ollama", model = "qwen4:8b" }
+
+# Per-model request tweaks, matched by exact model name.
+[backends.seaslug.models."gemma4-31b"]
+gemma_4_fix = true
+max_tokens_policy = "drop_above"
+max_tokens_limit = 8192
+
+[backends.seaslug.models."gemma4-31b".chat_text_injection]
 text = "/nothink"
 mode = "last"
 
-[stream_override]
-mode = "passthrough"
-
-[ollama_overrides]
-thinking = "passthrough"
-
-[gemma_4_fix]
-enabled = false
+[backends.ollama.models."qwen4:8b"]
+ollama_thinking = "off"
 ```
+
+> **Work in progress:** multi-backend routing is being built. The config format above is final, but for now every request goes to the **first** backend listed, and aliases are accepted but not yet routed. See `TODO.md`.
 
 ### Configuration Options
 
@@ -218,42 +215,29 @@ enabled = false
 - All logs go to stdout and can be redirected to files if needed
 - Note: These are stdout logs only; database logging is always enabled regardless of these settings
 
-#### Backend
-- `type`: Backend type - either `"openai"` or `"ollama"`
+#### Backends
+Each `[backends.<name>]` section describes one upstream server. The name is yours to choose.
+
+- `type`: `"openai"` for any OpenAI-compatible server (vLLM, llama.cpp, …) or `"ollama"` for an Ollama instance
 - `endpoint`: URL of the backend service
   - For llama.cpp: typically `http://localhost:8080`
   - For Ollama: typically `http://localhost:11434`
 - `timeout`: Request timeout in seconds (default: `300`)
-- `tool_blacklist`: List of tool names to filter out from requests (default: `[]`)
 
-**Tool Blacklist:**
-- Filters out specific tools from chat requests before forwarding to the backend
-- **Only applies to chat endpoints** (`/api/chat` and `/v1/chat/completions`; tools are not used in `/api/generate`)
-- Useful for blocking unwanted or problematic tools from reaching the LLM
-- Tools are matched by their function name
-- Filtered tools are logged to stdout for debugging
+Backends are listed in priority order: when several backends serve the same model name, the first one in the file wins.
 
-**Example Configuration:**
+#### Aliases
+Each entry in `[aliases]` maps a stable name to exactly one backend and model:
+
 ```toml
-[backend]
-tool_blacklist = ["web_search", "execute_code", "sensitive_tool"]
+[aliases]
+house = { backend = "seaslug", model = "gemma4-31b" }
 ```
 
-**Behavior:**
-- When a chat request includes tools, the proxy checks each tool's function name against the blacklist
-- Matching tools are removed from the request before forwarding to the backend
-- The LLM will not see or be able to use blacklisted tools
-- Filtering happens after text injection but before backend forwarding
-- A log message is printed for each filtered tool: `Filtering out blacklisted tool: <name>`
+- `backend`: Name of a `[backends.<name>]` section (required)
+- `model`: Model name to request from that backend (required)
 
-#### Backend OpenAI
-- `force_prompt_cache`: When `true`, automatically adds `cache_prompt: true` to all OpenAI API requests (default: `false`)
-
-**Prompt Caching:**
-- **Only applies when using OpenAI backend** (`"type": "openai"`)
-- When enabled, instructs the back-end to cache the prompt for improved performance on repeated queries
-- The `cache_prompt` parameter is automatically injected into both `/api/chat` and `/api/generate` requests
-- Has no effect when using Ollama backend
+Clients use the alias as their model name, so swapping the model behind it is a one-line config change.
 
 #### Database
 - `path`: Path to SQLite database file (default: `./data/llm_proxy.db`)
@@ -267,114 +251,100 @@ tool_blacklist = ["web_search", "execute_code", "sensitive_tool"]
 - Set `max_requests` to `0` or `cleanup_interval` to `0` to disable automatic cleanup
 - All request/response data is permanently deleted when cleaned up
 
-#### Request Sanitization
-- `max_tokens_policy`: How to handle incoming maximum-token parameters (default: `"preserve"`)
-- `max_tokens_limit`: Threshold used when `max_tokens_policy = "drop_above"` (default: `0`)
+#### Per-Model Settings
+Request tweaks are configured per backend and model, under `[backends.<backend>.models."<model>"]`. The model name must match the name the backend reports **exactly**; quote it, since model names often contain `:`, `/` or `.`. A model without a settings block gets no tweaks, and every key is optional.
 
-**Max Tokens Policy:**
-- Applies to OpenAI-compatible `max_tokens` on `/v1/chat/completions`
-- Applies to Ollama-compatible `options.num_predict` on `/api/chat` and `/api/generate`
+| Key | Default | Applies to |
+| --- | --- | --- |
+| `gemma_4_fix` | `false` | OpenAI backends only |
+| `force_prompt_cache` | `false` | OpenAI backends only |
+| `tool_blacklist` | `[]` | Chat endpoints |
+| `stream_override` | `"passthrough"` | All endpoints |
+| `max_tokens_policy` | `"preserve"` | All endpoints |
+| `max_tokens_limit` | `0` | All endpoints |
+| `ollama_thinking` | `"passthrough"` | Ollama backends only; chat endpoints |
+| `chat_text_injection.text` | `""` (disabled) | Chat endpoints |
+| `chat_text_injection.mode` | `"last"` | Chat endpoints |
+
+Settings that a backend type can't honour (for example `gemma_4_fix` on an Ollama backend) are rejected at startup rather than silently ignored.
+
+##### Tool Blacklist
+- `tool_blacklist`: List of tool names to filter out from chat requests
+- **Only applies to chat endpoints** (`/api/chat` and `/v1/chat/completions`; tools are not used in `/api/generate`)
+- Tools are matched by their function name and removed before the request is forwarded, so the LLM never sees them
+- Filtering happens after text injection but before backend forwarding
+- With `verbose = true`, a log message is printed for each filtered tool: `Filtering out blacklisted tool: <name>`
+
+##### Force Prompt Cache
+- `force_prompt_cache`: When `true`, adds `cache_prompt: true` to OpenAI API requests for this model, on both `/api/chat` and `/api/generate`
+- Only allowed on OpenAI backends
+
+##### Max Tokens Policy
+- `max_tokens_policy`: How to handle incoming maximum-token parameters
+  - `"preserve"`: Keep incoming values unchanged
+  - `"drop_above"`: Drop the parameter only when it is greater than `max_tokens_limit`
+  - `"drop"`: Always drop it and let the backend choose
+- `max_tokens_limit`: Threshold used when `max_tokens_policy = "drop_above"`
+- Applies to OpenAI-compatible `max_tokens` on `/v1/chat/completions` and Ollama-compatible `options.num_predict` on `/api/chat` and `/api/generate`
 - Runs after raw request logging, so `log_raw_requests = true` still shows the original client payload
-- Runs before backend forwarding, so dropped values are omitted from backend requests
 
-**Policy Options:**
-- `"preserve"`: Keep incoming values unchanged
-- `"drop_above"`: Drop the parameter only when it is greater than `max_tokens_limit`
-- `"drop"`: Always drop the incoming maximum-token parameter
-
-**Example: Drop excessive values only**
-```toml
-[request_sanitization]
-max_tokens_policy = "drop_above"
-max_tokens_limit = 8192
-```
-
-**Example: Always let the backend choose**
-```toml
-[request_sanitization]
-max_tokens_policy = "drop"
-```
-
-#### Chat Text Injection
-- `enabled`: Enable text injection (default: `false`)
-- `text`: The text string to inject (e.g., `"/nothink"`)
-- `mode`: Where to inject text - `"first"`, `"last"`, or `"system"` (default: `"last"`)
-
-**Text Injection Behavior:**
-- **Disabled by default** - must be explicitly enabled in config.toml
+##### Chat Text Injection
+- `chat_text_injection.text`: Text to inject (e.g. `"/nothink"`); injection is disabled when this is empty
+- `chat_text_injection.mode`: Where to inject it
+  - `"first"`: Appended to the first message with `role == "user"`
+  - `"last"`: Appended to the last message with `role == "user"` (typically the current user input)
+  - `"system"`: Appended to the existing system message, or added as a new system message at the start
 - **Only applies to chat endpoints** (`/api/chat` and `/v1/chat/completions`, not `/api/generate`)
-- When enabled, automatically appends the configured text to the specified user message
-- **Smart injection** - checks if the text already exists and skips injection if present
-- Text is added with a preceding space: `"hello"` becomes `"hello /nothink"`
-- Injection happens after raw request logging but before the backend call
-- Useful for adding special tokens or instructions to all user messages
+- Skipped if the text is already present; otherwise added with a preceding space: `"hello"` becomes `"hello /nothink"`
+- Happens after raw request logging but before the backend call
 
-**Example Configuration:**
-```toml
-[chat_text_injection]
-enabled = true
-text = "/nothink"
-mode = "last"
-```
-
-**Mode Options:**
-- `"first"`: Injects text into the first message with `role == "user"` in the messages array
-- `"last"`: Injects text into the last message with `role == "user"` in the messages array (typically the current user input)
-- `"system"`: Appends text to the existing system message, or creates one at the start if no system message exists
-
-#### Stream Override
-- `mode`: Force the streaming behavior of the proxy's call to the backend, ignoring what the client asked for (default: `"passthrough"`)
-
-**Mode Options:**
-- `"passthrough"`: Ask the backend for whatever the client requested (default, no override)
-- `"always"`: Always ask the backend to stream, even if the client asked for a single non-streamed response
-- `"never"`: Always ask the backend for a single non-streamed response, even if the client asked to stream
-
-**Behavior:**
+##### Stream Override
+- `stream_override`: Force the streaming behavior of the proxy's call to the backend, ignoring what the client asked for
+  - `"passthrough"`: Ask the backend for whatever the client requested
+  - `"always"`: Always ask the backend to stream
+  - `"never"`: Always ask the backend for a single non-streamed response
 - Applies to `/api/chat`, `/api/generate`, and `/v1/chat/completions`
-- Only changes how the proxy talks to the backend. The response sent back to the client always matches what the client originally requested: a client that asked to stream still gets an SSE/NDJSON stream (the proxy reshapes one backend response into a single chunk if needed), and a client that asked for a single response still gets exactly one JSON object (the proxy aggregates backend chunks into one if needed)
-- Useful when the backend behaves better one way (e.g. avoiding timeouts on long generations by always streaming, or avoiding a backend's broken streaming mode) regardless of what clients request
+- Only changes how the proxy talks to the backend. The client always gets the format it originally requested: a client that asked to stream still gets an SSE/NDJSON stream (the proxy reshapes one backend response into a single chunk if needed), and a client that asked for a single response still gets exactly one JSON object (the proxy aggregates backend chunks if needed)
+- Useful when a backend behaves better one way (e.g. avoiding timeouts on long generations by always streaming, or avoiding a broken streaming mode)
 
-**Example Configuration:**
-```toml
-[stream_override]
-mode = "always"
-```
+##### Ollama Thinking
+- `ollama_thinking`: Force the Ollama-native `think` flag on outbound `/api/chat` requests
+  - `"passthrough"`: Do not change `think`; preserve a client-supplied value if present
+  - `"off"`: Force `think: false` to disable model reasoning
+  - `"on"`: Force `think: true`
+- Applies only to chat endpoints (`/api/chat` and `/v1/chat/completions`), and only allowed on Ollama backends
+- Useful for OpenAI-compatible clients that cannot toggle Ollama thinking through `/v1/chat/completions`
 
-#### Ollama Overrides
-- `thinking`: Force the Ollama-native `think` flag on outbound `/api/chat` requests (default: `"passthrough"`)
-
-**Mode Options:**
-- `"passthrough"`: Do not change `think`; preserve a client-supplied value if present
-- `"off"`: Force `think: false` to disable model reasoning
-- `"on"`: Force `think: true`
-
-**Behavior:**
-- Applies only to chat endpoints (`/api/chat` and `/v1/chat/completions`), not `/api/generate`
-- Only materializes when `backend.type = "ollama"`, because Ollama exposes thinking control on native `/api/chat`; the OpenAI backend has no equivalent and does not forward `think`
-- Useful for OpenAI-compatible clients that cannot toggle Ollama thinking through `/v1/chat/completions`, while the proxy can still set the native Ollama field on the backend request
-
-**Example Configuration:**
-```toml
-[ollama_overrides]
-thinking = "off"
-```
-
-#### Gemma 4 Fix
-- `enabled`: Enable the Gemma 4 streaming-corruption mitigation (default: `false`)
-
-**Behavior:**
-- Self-contained, removable mitigation for two known bugs in vLLM's `gemma4` tool-call and reasoning parsers, only relevant when `backend.type = "openai"` and the backend is vLLM serving Gemma 4 with `--tool-call-parser gemma4 --reasoning-parser gemma4`
+##### Gemma 4 Fix
+- `gemma_4_fix`: Enable the Gemma 4 streaming-corruption mitigation for this model
+- Self-contained, removable mitigation for two known bugs in vLLM's `gemma4` tool-call and reasoning parsers, relevant when the backend is vLLM serving Gemma 4 with `--tool-call-parser gemma4 --reasoning-parser gemma4`
 - Detects when vLLM's tool-call parser leaks raw control-token tool-call syntax into the response `content` field instead of producing a structured `tool_calls` delta, and transparently retries (or sends a short internal follow-up turn if real content already streamed to the client) so the client never sees the corrupted text
 - Also strips leaked `<|channel>thought ... <channel|>` reasoning-channel wrapper tokens from streamed content
-- Applies only to the streaming chat path (`/api/chat` and `/v1/chat/completions`); does not affect `/api/generate` or the Ollama backend
-- Disabled by default; turning it on does not change behavior for any other model or backend
+- Applies only to the streaming chat path (`/api/chat` and `/v1/chat/completions`); does not affect `/api/generate`
+- Only allowed on OpenAI backends
 
-**Example Configuration:**
-```toml
-[gemma_4_fix]
-enabled = true
-```
+### Migrating from the Single-Backend Config
+
+Older versions used a single `[backend]` section plus global tweak sections (`[backend_openai]`, `[request_sanitization]`, `[chat_text_injection]`, `[stream_override]`, `[ollama_overrides]`, `[gemma_4_fix]`). That format is no longer supported: the proxy refuses to start with it and prints a suggested translation of your config.
+
+To migrate by hand:
+
+1. Rename `[backend]` to `[backends.main]` (any name works) and keep `type`, `endpoint` and `timeout`.
+2. The tweaks are now per model. Create a `[backends.main.models."<model>"]` block for each model that needs them, using the exact model name your backend reports.
+3. Move the old settings into that block:
+
+| Old | New (inside the model block) |
+| --- | --- |
+| `backend.tool_blacklist` | `tool_blacklist` |
+| `backend_openai.force_prompt_cache` | `force_prompt_cache` |
+| `request_sanitization.max_tokens_policy` | `max_tokens_policy` |
+| `request_sanitization.max_tokens_limit` | `max_tokens_limit` |
+| `stream_override.mode` | `stream_override` |
+| `ollama_overrides.thinking` | `ollama_thinking` |
+| `gemma_4_fix.enabled` | `gemma_4_fix` |
+| `chat_text_injection.text` / `.mode` | `[...models."<model>".chat_text_injection]` `text` / `mode` (`enabled` is gone: set `text` to enable) |
+
+4. `[server]` and `[database]` are unchanged.
 
 ## Usage
 
@@ -541,7 +511,7 @@ Use `"type": "ollama"` to wrap an existing Ollama instance:
 
 Example Ollama configuration:
 ```toml
-[backend]
+[backends.ollama]
 type = "ollama"
 endpoint = "http://localhost:11435"
 ```
@@ -577,7 +547,8 @@ llm_proxy/
 ├── cmd/
 │   └── chatclient/         # Dependency-free terminal chat client
 ├── config/
-│   └── config.go           # Configuration loading
+│   ├── config.go           # Configuration loading and validation
+│   └── legacy.go           # Old-format detection and migration hint
 ├── backend/
 │   ├── backend.go          # Backend interface
 │   ├── openai.go           # OpenAI backend implementation
@@ -591,6 +562,8 @@ llm_proxy/
 │   ├── chat_features.go    # Shared chat injection and tool filtering
 │   ├── request_sanitization.go # Maximum-token request policies
 │   ├── stream_override.go  # Backend streaming override
+│   ├── model_settings.go   # Per-model settings lookup
+│   ├── home_data.go        # Home page configuration summary
 │   ├── logs_api.go         # /api/logs JSON handlers
 │   ├── web.go              # Web UI handlers
 │   ├── static/             # Embedded static assets

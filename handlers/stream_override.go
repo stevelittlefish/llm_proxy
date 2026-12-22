@@ -9,8 +9,8 @@ const (
 
 // resolveStream returns the stream flag that should actually be used for the
 // request, applying any configured override regardless of what was requested.
-func resolveStream(requested bool, cfg *config.Config) bool {
-	switch cfg.StreamOverride.Mode {
+func resolveStream(requested bool, s config.ModelSettings) bool {
+	switch s.StreamOverride {
 	case streamOverrideAlways:
 		return true
 	case streamOverrideNever:

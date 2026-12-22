@@ -105,7 +105,7 @@ func TestStreamOverrideForcesBackendRequestStream(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			spy, db, cfg := newStreamOverrideTest(t)
-			cfg.StreamOverride.Mode = tt.mode
+			testSettings(cfg).StreamOverride = tt.mode
 
 			rec := serveStreamOverrideRequest(t, tt.endpoint, spy, db, cfg, tt.requestedStream)
 			if rec.Code != http.StatusOK {
@@ -144,7 +144,7 @@ func TestStreamOverridePreservesClientResponseFormat(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			spy, db, cfg := newStreamOverrideTest(t)
-			cfg.StreamOverride.Mode = tt.mode
+			testSettings(cfg).StreamOverride = tt.mode
 
 			rec := serveStreamOverrideRequest(t, "openai_chat", spy, db, cfg, tt.requestedStream)
 			if rec.Code != http.StatusOK {
@@ -209,7 +209,7 @@ func TestStreamOverrideReshapesOllamaNativeResponse(t *testing.T) {
 	for _, endpoint := range []string{"ollama_chat", "ollama_generate"} {
 		t.Run(endpoint, func(t *testing.T) {
 			spy, db, cfg := newStreamOverrideTest(t)
-			cfg.StreamOverride.Mode = "always"
+			testSettings(cfg).StreamOverride = "always"
 
 			rec := serveStreamOverrideRequest(t, endpoint, spy, db, cfg, false)
 			if rec.Code != http.StatusOK {
@@ -243,7 +243,7 @@ func nonEmptyLines(s string) []string {
 // reject stream_options unless stream=true.
 func TestStreamOverrideStripsStreamOptionsWhenForcedOff(t *testing.T) {
 	spy, db, cfg := newStreamOverrideTest(t)
-	cfg.StreamOverride.Mode = "never"
+	testSettings(cfg).StreamOverride = "never"
 
 	handler := NewOpenAIChatCompletionsHandler(spy, db, cfg)
 	body := `{
@@ -281,15 +281,7 @@ func newStreamOverrideTest(t *testing.T) (*streamOverrideSpyBackend, *database.D
 		}
 	})
 
-	cfg := &config.Config{
-		Server: config.ServerConfig{
-			Host: "127.0.0.1",
-			Port: 11434,
-		},
-		Backend: config.BackendConfig{
-			Type: "ollama",
-		},
-	}
+	cfg := newTestConfig("ollama")
 
 	return &streamOverrideSpyBackend{}, db, cfg
 }

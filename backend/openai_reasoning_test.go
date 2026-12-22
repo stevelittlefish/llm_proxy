@@ -9,11 +9,12 @@ import (
 	"llm_proxy/models"
 )
 
-func collectChat(t *testing.T, b *OpenAIBackend, stream bool) (content, thinking string) {
+func collectChat(t *testing.T, b *OpenAIBackend, stream, gemma4Fix bool) (content, thinking string) {
 	t.Helper()
 	respChan, _, err := b.Chat(context.Background(), models.ChatRequest{
 		Model:    "gemma-4",
 		Stream:   stream,
+		Proxy:    models.ProxyOptions{Gemma4Fix: gemma4Fix},
 		Messages: []models.Message{{Role: "user", Content: "sum"}},
 	})
 	if err != nil {
@@ -49,7 +50,7 @@ func TestOpenAIBackendChatForwardsReasoning(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			b := NewOpenAIBackend("http://backend.test", 10, false, tt.gemma4Fix)
+			b := NewOpenAIBackend("http://backend.test", 10)
 			b.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				if tt.stream {
 					return textResponse("text/event-stream", sse), nil
@@ -57,7 +58,7 @@ func TestOpenAIBackendChatForwardsReasoning(t *testing.T) {
 				return textResponse("application/json", nonStream), nil
 			})
 
-			content, thinking := collectChat(t, b, tt.stream)
+			content, thinking := collectChat(t, b, tt.stream, tt.gemma4Fix)
 			if content != "2103" {
 				t.Fatalf("content = %q, want 2103", content)
 			}

@@ -70,9 +70,10 @@ func (h *OpenAIChatCompletionsHandler) ServeHTTP(w http.ResponseWriter, r *http.
 		}
 	}
 
-	applyOpenAIChatRequestSanitization(&req, rawReq, h.config)
+	settings := requestSettings(h.config, req.Model)
+	applyOpenAIChatRequestSanitization(&req, rawReq, settings, h.config.Server.Verbose)
 	clientWantsStream := req.Stream
-	req.Stream = resolveStream(clientWantsStream, h.config)
+	req.Stream = resolveStream(clientWantsStream, settings)
 
 	chatReq := models.ChatRequest{
 		Model:     req.Model,
@@ -81,6 +82,7 @@ func (h *OpenAIChatCompletionsHandler) ServeHTTP(w http.ResponseWriter, r *http.
 		Tools:     req.Tools,
 		Think:     openAIRawThink(rawReq),
 		OpenAIRaw: rawReq,
+		Proxy:     proxyOptions(settings),
 	}
 	if req.MaxTokens > 0 {
 		chatReq.Options = map[string]interface{}{
@@ -91,7 +93,7 @@ func (h *OpenAIChatCompletionsHandler) ServeHTTP(w http.ResponseWriter, r *http.
 	originalLastMessage := lastMessageContent(chatReq.Messages)
 	originalMessages := cloneMessages(chatReq.Messages)
 
-	applyChatFeatures(&chatReq, h.config)
+	applyChatFeatures(&chatReq, settings, h.config.Server.Verbose)
 	syncOpenAIRawChatRequest(&chatReq)
 
 	if h.config.Server.LogMessages {
@@ -437,7 +439,7 @@ func (h *OpenAIChatCompletionsHandler) logRequest(startTime time.Time, model str
 		StatusCode:  statusCode,
 		LatencyMs:   time.Since(startTime).Milliseconds(),
 		Stream:      stream,
-		BackendType: h.config.Backend.Type,
+		BackendType: primaryBackendType(h.config),
 		Error:       errMsg,
 		FrontendURL: fmt.Sprintf("http://%s:%d/v1/chat/completions",
 			h.config.Server.Host,
@@ -466,7 +468,7 @@ func (h *OpenAIChatCompletionsHandler) logInvalidRequest(startTime time.Time, fr
 		Method:      "POST",
 		StatusCode:  http.StatusBadRequest,
 		LatencyMs:   time.Since(startTime).Milliseconds(),
-		BackendType: h.config.Backend.Type,
+		BackendType: primaryBackendType(h.config),
 		Error:       errMsg,
 		FrontendURL: fmt.Sprintf("http://%s:%d/v1/chat/completions",
 			h.config.Server.Host,

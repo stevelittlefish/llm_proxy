@@ -176,8 +176,8 @@ func TestChatToolBlacklistParity(t *testing.T) {
 		t.Run(api, func(t *testing.T) {
 			backend := &spyChatBackend{}
 			db, cfg := newChatFeatureTestDB(t, "last")
-			cfg.ChatTextInjection.Enabled = false
-			cfg.Backend.ToolBlacklist = []string{"blocked_tool"}
+			testSettings(cfg).ChatTextInjection.Text = ""
+			testSettings(cfg).ToolBlacklist = []string{"blocked_tool"}
 
 			body := chatRequestBody(t, api, []models.Message{{Role: "user", Content: "hello"}}, tools)
 			rec := serveChatFeatureRequest(t, api, backend, db, cfg, body)
@@ -211,19 +211,10 @@ func newChatFeatureTestDB(t *testing.T, mode string) (*database.DB, *config.Conf
 		}
 	})
 
-	cfg := &config.Config{
-		Server: config.ServerConfig{
-			Host: "127.0.0.1",
-			Port: 11434,
-		},
-		Backend: config.BackendConfig{
-			Type: "ollama",
-		},
-		ChatTextInjection: config.ChatTextInjectionConfig{
-			Enabled: true,
-			Text:    "/nothink",
-			Mode:    mode,
-		},
+	cfg := newTestConfig("ollama")
+	testSettings(cfg).ChatTextInjection = config.ChatTextInjectionConfig{
+		Text: "/nothink",
+		Mode: mode,
 	}
 
 	return db, cfg

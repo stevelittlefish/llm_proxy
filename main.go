@@ -76,23 +76,23 @@ func main() {
 		close(cleanupDone)
 	}
 
-	// Create backend based on configuration
-	var backendInstance backend.Backend
-	log.Printf("Initializing %s backend at %s", cfg.Backend.Type, cfg.Backend.Endpoint)
+	// Create the backend. Until the multi-backend router lands, every
+	// request goes to the first backend in the config.
+	primaryName := cfg.BackendOrder[0]
+	primary := cfg.Backends[primaryName]
+	log.Printf("Initializing %s backend %q at %s", primary.Type, primaryName, primary.Endpoint)
+	if len(cfg.BackendOrder) > 1 || len(cfg.Aliases) > 0 {
+		log.Printf("WARNING: routing across backends and aliases is not implemented yet; all requests go to backend %q", primaryName)
+	}
 
-	switch cfg.Backend.Type {
-	case "openai":
-		backendInstance = backend.NewOpenAIBackend(cfg.Backend.Endpoint, cfg.Backend.Timeout, cfg.BackendOpenAI.ForcePromptCache, cfg.Gemma4Fix.Enabled)
-		if cfg.BackendOpenAI.ForcePromptCache {
-			log.Printf("OpenAI backend: prompt caching enabled")
-		}
-		if cfg.Gemma4Fix.Enabled {
-			log.Printf("OpenAI backend: gemma_4_fix enabled (Gemma 4 streaming-corruption mitigation)")
-		}
-	case "ollama":
-		backendInstance = backend.NewOllamaBackend(cfg.Backend.Endpoint, cfg.Backend.Timeout)
+	var backendInstance backend.Backend
+	switch primary.Type {
+	case config.BackendTypeOpenAI:
+		backendInstance = backend.NewOpenAIBackend(primary.Endpoint, primary.Timeout)
+	case config.BackendTypeOllama:
+		backendInstance = backend.NewOllamaBackend(primary.Endpoint, primary.Timeout)
 	default:
-		log.Fatalf("Invalid backend type: %s", cfg.Backend.Type)
+		log.Fatalf("Invalid backend type: %s", primary.Type)
 	}
 
 	// Set up HTTP handlers
@@ -105,33 +105,7 @@ func main() {
 	openAIChatHandler := handlers.NewOpenAIChatCompletionsHandler(backendInstance, db, cfg)
 	openAIModelsHandler := handlers.NewOpenAIModelsHandler(backendInstance)
 
-	// Prepare config data for web UI
-	homeData := map[string]interface{}{
-		"BackendType":          cfg.Backend.Type,
-		"BackendEndpoint":      cfg.Backend.Endpoint,
-		"ServerHost":           cfg.Server.Host,
-		"ServerPort":           cfg.Server.Port,
-		"Timeout":              cfg.Backend.Timeout,
-		"DatabasePath":         cfg.Database.Path,
-		"EnableCORS":           cfg.Server.EnableCORS,
-		"ToolBlacklist":        cfg.Backend.ToolBlacklist,
-		"PromptCacheEnabled":   cfg.BackendOpenAI.ForcePromptCache,
-		"MaxTokensPolicy":      cfg.RequestSanitization.MaxTokensPolicy,
-		"MaxTokensLimit":       cfg.RequestSanitization.MaxTokensLimit,
-		"StreamOverrideMode":   cfg.StreamOverride.Mode,
-		"OllamaThinkingMode":   cfg.OllamaOverrides.Thinking,
-		"Gemma4FixEnabled":     cfg.Gemma4Fix.Enabled,
-		"TextInjectionEnabled": cfg.ChatTextInjection.Enabled,
-		"TextInjectionText":    cfg.ChatTextInjection.Text,
-		"TextInjectionMode":    cfg.ChatTextInjection.Mode,
-		"LogMessages":          cfg.Server.LogMessages,
-		"LogRawRequests":       cfg.Server.LogRawRequests,
-		"LogRawResponses":      cfg.Server.LogRawResponses,
-		"Verbose":              cfg.Server.Verbose,
-		"DatabaseMaxRequests":  cfg.Database.MaxRequests,
-		"DatabaseCleanupMins":  cfg.Database.CleanupInterval,
-	}
-
+	homeData := handlers.NewHomeData(cfg)
 	webHandler := handlers.NewWebHandler(db, homeData)
 	logsAPIHandler := handlers.NewLogsAPIHandler(db)
 
@@ -203,7 +177,10 @@ func main() {
 
 	go func() {
 		log.Printf("Starting LLM proxy server on %s", addr)
-		log.Printf("Backend: %s (%s)", cfg.Backend.Type, cfg.Backend.Endpoint)
+		for _, name := range cfg.BackendOrder {
+			b := cfg.Backends[name]
+			log.Printf("Backend %q: %s (%s)", name, b.Type, b.Endpoint)
+		}
 		log.Printf("Database: %s", cfg.Database.Path)
 
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {

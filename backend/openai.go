@@ -18,18 +18,14 @@ import (
 
 // OpenAIBackend implements the Backend interface for OpenAI-compatible APIs
 type OpenAIBackend struct {
-	endpoint         string
-	client           *http.Client
-	forcePromptCache bool
-	gemma4FixEnabled bool
+	endpoint string
+	client   *http.Client
 }
 
 // NewOpenAIBackend creates a new OpenAI backend
-func NewOpenAIBackend(endpoint string, timeout int, forcePromptCache bool, gemma4FixEnabled bool) *OpenAIBackend {
+func NewOpenAIBackend(endpoint string, timeout int) *OpenAIBackend {
 	return &OpenAIBackend{
-		endpoint:         endpoint,
-		forcePromptCache: forcePromptCache,
-		gemma4FixEnabled: gemma4FixEnabled,
+		endpoint: endpoint,
 		client: &http.Client{
 			Timeout: time.Duration(timeout) * time.Second,
 		},
@@ -75,7 +71,7 @@ func (o *OpenAIBackend) Generate(ctx context.Context, req models.GenerateRequest
 		Model:       req.Model,
 		Prompt:      req.Prompt,
 		Stream:      req.Stream,
-		CachePrompt: o.forcePromptCache,
+		CachePrompt: req.Proxy.ForcePromptCache,
 	}
 
 	// Map Ollama options to OpenAI parameters
@@ -436,7 +432,7 @@ func (o *OpenAIBackend) Chat(ctx context.Context, req models.ChatRequest) (<-cha
 		defer close(respChan)
 
 		switch {
-		case req.Stream && o.gemma4FixEnabled:
+		case req.Stream && req.Proxy.Gemma4Fix:
 			o.handleStreamingChatGemma4Fix(ctx, resp.Body, respChan, req.Model, metadata, req, convertedMessages)
 		case req.Stream:
 			o.handleStreamingChat(ctx, resp.Body, respChan, req.Model, metadata)
@@ -474,7 +470,7 @@ func (o *OpenAIBackend) buildOpenAIChatRequest(req models.ChatRequest, converted
 				setRawMessage(raw, "max_tokens", int(maxTokens))
 			}
 		}
-		if o.forcePromptCache {
+		if req.Proxy.ForcePromptCache {
 			setRawMessage(raw, "cache_prompt", true)
 		}
 		return json.Marshal(raw)
@@ -486,7 +482,7 @@ func (o *OpenAIBackend) buildOpenAIChatRequest(req models.ChatRequest, converted
 		Messages:    convertedMessages,
 		Stream:      req.Stream,
 		Tools:       req.Tools,
-		CachePrompt: o.forcePromptCache,
+		CachePrompt: req.Proxy.ForcePromptCache,
 	}
 
 	// Map Ollama options to OpenAI parameters

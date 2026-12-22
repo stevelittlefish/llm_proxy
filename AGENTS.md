@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-`llm_proxy` is a Go proxy server that exposes Ollama-compatible endpoints and forwards requests to either an OpenAI-compatible backend or an Ollama backend. It also exposes basic OpenAI-compatible frontend endpoints for simple clients.
+`llm_proxy` is a Go proxy server that exposes Ollama-compatible endpoints and forwards requests to named backends, each either OpenAI-compatible or Ollama. Multi-backend routing and aliases are being built (see `TODO.md`); until the router lands, every request goes to the first backend in the config. It also exposes basic OpenAI-compatible frontend endpoints for simple clients.
 
 The server logs requests and responses to SQLite and serves a small web UI for browsing logs. The repository also includes a dependency-free terminal chat client in `cmd/chatclient`.
 
@@ -38,10 +38,10 @@ GOCACHE=/tmp/llm_proxy_go_build CGO_ENABLED=0 go test ./...
 ## Repository Layout
 
 - `main.go` wires config, database, backend selection, HTTP routes, middleware, and shutdown.
-- `config/` loads and validates `config.toml`.
+- `config/` loads and validates `config.toml`. `config/legacy.go` is the only code that knows the old single-backend format: it detects it and builds the migration hint shown at startup.
 - `backend/` contains the backend interface and the OpenAI/Ollama backend implementations.
 - `handlers/` contains the Ollama frontend handlers, OpenAI frontend handlers, web UI handlers, templates, and static assets.
-- `handlers/chat_features.go`, `request_sanitization.go`, and `stream_override.go` contain shared request-mutation behavior used across frontend endpoints.
+- `handlers/chat_features.go`, `request_sanitization.go`, and `stream_override.go` contain shared request-mutation behavior used across frontend endpoints. They take a `config.ModelSettings`, looked up per request by `handlers/model_settings.go`.
 - `backend/gemma4_fix.go` contains the optional, self-contained Gemma 4/vLLM streaming-corruption mitigation.
 - `models/` contains shared request and response structs.
 - `database/` owns SQLite initialization and log queries.
@@ -53,7 +53,7 @@ GOCACHE=/tmp/llm_proxy_go_build CGO_ENABLED=0 go test ./...
 ## Streaming Architecture
 
 - `backend.Backend.Chat`/`Generate` always return a `<-chan` of response chunks terminated by one item with `Done: true`, regardless of whether the upstream backend itself streamed. Frontend handlers (`handlers/chat.go`, `handlers/generate.go`, `handlers/openai_frontend.go`) just range over the channel.
-- The *backend-facing* stream flag (does the proxy ask the upstream API for SSE) and the *client-facing* response format (does the proxy send the client SSE/NDJSON chunks or one JSON blob) are deliberately decoupled — `stream_override` only ever changes the former. **The client must always get back the format it originally requested**, regardless of `stream_override.mode`, because clients are coded against the format they asked for (e.g. an OpenAI SDK client that sent `stream:true` will error like "Stream ended without finish_reason" if it gets a plain JSON body instead).
+- The *backend-facing* stream flag (does the proxy ask the upstream API for SSE) and the *client-facing* response format (does the proxy send the client SSE/NDJSON chunks or one JSON blob) are deliberately decoupled — `stream_override` only ever changes the former. **The client must always get back the format it originally requested**, regardless of the `stream_override` setting, because clients are coded against the format they asked for (e.g. an OpenAI SDK client that sent `stream:true` will error like "Stream ended without finish_reason" if it gets a plain JSON body instead).
 - All three handlers capture `clientWantsStream := req.Stream` *before* calling `resolveStream`, then use `clientWantsStream` (not the overridden value) to decide what to send the client, while the overridden value goes to `backend.Chat`/`Generate`:
   - `handlers/openai_frontend.go`: `clientWantsStream` picks `streamResponse` (SSE) vs `writeResponse` (single JSON); both already aggregate/forward whatever the channel yields, so they work no matter how many chunks the backend actually produced.
   - `handlers/chat.go` / `handlers/generate.go`: the response-writing loop always builds a `combined` aggregate alongside writing, then only flushes per-chunk if `clientWantsStream`; if not, it sends the aggregate once at the end. This reshapes N backend chunks into 1 client response, or 1 backend chunk into a valid 1-chunk client stream, as needed.
@@ -61,13 +61,16 @@ GOCACHE=/tmp/llm_proxy_go_build CGO_ENABLED=0 go test ./...
 
 ## Adding a Config Option
 
-Follow the existing pattern (see `RequestSanitizationConfig`, `StreamOverrideConfig` in `config/config.go`):
-1. Add the field to a `...Config` struct with a `toml:"..."` tag.
-2. If it's an enum-like string, validate allowed values in `Load()` and set its default there too (empty string from an unset TOML key is not validated against the enum).
-3. Mirror the new section/key in `config.toml.example` with a comment listing allowed values.
-4. Document it in `README.md` under "Configuration Options" (`config.toml` itself is gitignored — local/example only).
-5. Add `config_test.go` cases for: explicit value loads, default-when-omitted, and rejection of an invalid value.
-6. If it changes request handling, add a handler-level parity test across the three endpoints (`openai_chat`, `ollama_chat`, `ollama_generate`) using a spy backend — see `handlers/request_sanitization_test.go` or `handlers/stream_override_test.go` for the pattern.
+Request tweaks are per backend + model: they live on `config.ModelSettings` (`[backends.<name>.models."<model>"]`), not as global sections. To add one:
+1. Add the field to `ModelSettings` in `config/config.go` with a `toml:"..."` tag.
+2. If it's an enum-like string, validate allowed values in `ModelSettings.validate` and set its default in `ModelSettings.applyDefaults`. If only one backend type can honour it, reject it on the other type in `validate`.
+3. If the backend itself has to act on it (rather than a handler mutating the request), add it to `models.ProxyOptions` and copy it across in `proxyOptions` in `handlers/model_settings.go`.
+4. Mirror it in `config.toml.example` with a comment listing allowed values, show it in `describeSettings` (`handlers/home_data.go`), and add a row to the migration table in `README.md` if it replaces an old global option.
+5. Document it in `README.md` under "Per-Model Settings" (`config.toml` itself is gitignored — local/example only).
+6. Add `config_test.go` cases for: explicit value loads, default-when-omitted, and rejection of an invalid value.
+7. If it changes request handling, add a handler-level parity test across the three endpoints (`openai_chat`, `ollama_chat`, `ollama_generate`) using a spy backend — see `handlers/request_sanitization_test.go`, `handlers/stream_override_test.go` or `handlers/model_settings_test.go`. Use `newTestConfig` and `testSettings` from `handlers/testconfig_test.go`.
+
+Server-wide options (`[server]`, `[database]`) follow the same steps on their own structs, without the per-model parts.
 
 ## Development Notes
 
@@ -80,9 +83,10 @@ Follow the existing pattern (see `RequestSanitizationConfig`, `StreamOverrideCon
 - Preserve the web/API utility routes: `/`, `/logs`, `/logs/details`, `/logs/download`, `/api/logs`, `/api/logs/{id}`, and `/health`.
 - OpenAI backend support lives in `backend/openai.go`; OpenAI-compatible frontend support lives in `handlers/openai_frontend.go`.
 - Text injection and tool blacklist behavior apply to both chat frontend endpoints: `/api/chat` and `/v1/chat/completions`.
+- Per-model settings are matched by exact backend + model name; a model without a settings block gets `config.DefaultModelSettings()`.
 - Request sanitization and stream override behavior must remain consistent across `/api/generate`, `/api/chat`, and `/v1/chat/completions`.
-- `ollama_overrides.thinking` affects chat requests only and is materialized only by the Ollama backend.
-- `gemma_4_fix.enabled` affects OpenAI-backend chat processing only; keep the mitigation isolated and update both design documents in `docs/` if its behavior changes.
+- The `ollama_thinking` model setting affects chat requests only, is materialized only by the Ollama backend, and is rejected on OpenAI backends.
+- The `gemma_4_fix` model setting affects OpenAI-backend chat processing only and reaches the backend via `ChatRequest.Proxy`; keep the mitigation isolated and update both design documents in `docs/` if its behavior changes.
 - Config parsing intentionally rejects unknown TOML keys.
 - `config.toml` and `data/` are local runtime files and are ignored by git. Keep changes in `config.toml.example` when documenting default config shape.
 
@@ -97,6 +101,8 @@ Follow the existing pattern (see `RequestSanitizationConfig`, `StreamOverrideCon
   - `handlers/llmlog_test.go` for log formatting.
   - `handlers/request_sanitization_test.go` and `handlers/stream_override_test.go` for the spy-backend, cross-endpoint parity test pattern used for request-mutation features.
   - `handlers/chat_features_test.go` and `handlers/ollama_thinking_override_test.go` for shared chat mutations and Ollama thinking behavior.
+  - `handlers/model_settings_test.go` for per-model settings only applying to their own model.
+  - `config/config_test.go` for config loading, validation and legacy-format detection.
   - `backend/gemma4_fix_test.go` for the optional Gemma 4 stream mitigation.
   - `handlers/logs_api_test.go` and `handlers/web_test.go` for JSON and HTML log routes.
 

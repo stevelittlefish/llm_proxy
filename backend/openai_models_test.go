@@ -25,7 +25,7 @@ func TestOpenAIBackendListModelsParsesContextMetadata(t *testing.T) {
 	}))
 	defer server.Close()
 
-	backend := NewOpenAIBackend(server.URL, 5, false, false)
+	backend := NewOpenAIBackend(server.URL, 5)
 	resp, err := backend.ListModels(context.Background())
 	if err != nil {
 		t.Fatalf("ListModels() error = %v", err)
@@ -68,7 +68,7 @@ func TestOpenAIBackendShowModelSynthesizesContextLength(t *testing.T) {
 	}))
 	defer server.Close()
 
-	backend := NewOpenAIBackend(server.URL, 5, false, false)
+	backend := NewOpenAIBackend(server.URL, 5)
 	resp, err := backend.ShowModel(context.Background(), "gemma4-31b")
 	if err != nil {
 		t.Fatalf("ShowModel() error = %v", err)

@@ -206,44 +206,45 @@
             <h2>📊 Configuration</h2>
             <div class="config-groups">
 
-                <!-- Backend -->
+                <!-- Backends -->
+                {{range .Backends}}
                 <div class="config-group">
-                    <div class="config-group-title">Backend</div>
+                    <div class="config-group-title">Backend: {{.Name}}</div>
                     <div class="info-grid">
                         <div class="info-item">
                             <div class="info-label">Type</div>
-                            <div class="info-value text">{{.BackendType}}</div>
+                            <div class="info-value text">{{.Type}}</div>
                         </div>
                         <div class="info-item">
                             <div class="info-label">Endpoint</div>
-                            <div class="info-value">{{.BackendEndpoint}}</div>
+                            <div class="info-value">{{.Endpoint}}</div>
                         </div>
                         <div class="info-item">
                             <div class="info-label">Timeout</div>
                             <div class="info-value text">{{.Timeout}}s</div>
                         </div>
-                        <div class="info-item">
-                            <div class="info-label">Stream Override</div>
-                            <div class="info-value text">{{.StreamOverrideMode}}</div>
-                        </div>
-                        {{if eq .BackendType "ollama"}}
-                        <div class="info-item">
-                            <div class="info-label">Ollama Thinking</div>
-                            <div class="info-value text">{{.OllamaThinkingMode}}</div>
+                        {{range .Models}}
+                        <div class="info-item full-width">
+                            <div class="info-label">Model: {{.Name}}</div>
+                            <div class="info-value text">{{if .Settings}}{{range $i, $s := .Settings}}{{if $i}}; {{end}}{{$s}}{{end}}{{else}}<span class="badge badge-neutral">no tweaks</span>{{end}}</div>
                         </div>
                         {{end}}
-                        {{if eq .BackendType "openai"}}
+                    </div>
+                </div>
+                {{end}}
+
+                <!-- Aliases -->
+                <div class="config-group">
+                    <div class="config-group-title">Aliases</div>
+                    <div class="info-grid">
+                        {{range .Aliases}}
                         <div class="info-item">
-                            <div class="info-label">Force Prompt Cache</div>
-                            <div class="info-value text">
-                                {{if .PromptCacheEnabled}}<span class="badge badge-on">on</span>{{else}}<span class="badge badge-off">off</span>{{end}}
-                            </div>
+                            <div class="info-label">{{.Name}}</div>
+                            <div class="info-value text">{{.Model}} on {{.Backend}}</div>
                         </div>
-                        <div class="info-item">
-                            <div class="info-label">Gemma 4 Fix</div>
-                            <div class="info-value text">
-                                {{if .Gemma4FixEnabled}}<span class="badge badge-on">enabled</span>{{else}}<span class="badge badge-neutral">disabled</span>{{end}}
-                            </div>
+                        {{else}}
+                        <div class="info-item full-width">
+                            <div class="info-value text"><span class="badge badge-neutral">none configured</span></div>
                         </div>
                         {{end}}
                     </div>
@@ -306,35 +307,6 @@
                             <div class="info-label">Cleanup Interval</div>
                             <div class="info-value text">{{.DatabaseCleanupMins}} min</div>
                         </div>
-                    </div>
-                </div>
-
-                <!-- Request Handling -->
-                <div class="config-group">
-                    <div class="config-group-title">Request Handling</div>
-                    <div class="info-grid">
-                        <div class="info-item">
-                            <div class="info-label">Max Tokens Policy</div>
-                            <div class="info-value text">{{.MaxTokensPolicy}}{{if eq .MaxTokensPolicy "drop_above"}} (limit: {{.MaxTokensLimit}}){{end}}</div>
-                        </div>
-                        <div class="info-item">
-                            <div class="info-label">Text Injection</div>
-                            <div class="info-value text">
-                                {{if .TextInjectionEnabled}}<span class="badge badge-on">on</span> ({{.TextInjectionMode}}){{else}}<span class="badge badge-neutral">disabled</span>{{end}}
-                            </div>
-                        </div>
-                        {{if .ToolBlacklist}}
-                        <div class="info-item full-width">
-                            <div class="info-label">Tool Blacklist</div>
-                            <div class="info-value text">{{range $i, $t := .ToolBlacklist}}{{if $i}}, {{end}}{{$t}}{{end}}</div>
-                        </div>
-                        {{end}}
-                        {{if .TextInjectionEnabled}}
-                        <div class="info-item full-width">
-                            <div class="info-label">Injected Text</div>
-                            <div class="info-value text">{{.TextInjectionText}}</div>
-                        </div>
-                        {{end}}
                     </div>
                 </div>
 

@@ -7,53 +7,50 @@ log_raw_requests = false
 log_raw_responses = false
 verbose = false
 
-[backend]
-type = "openai"
-endpoint = "http://localhost:8008"
-timeout = 300
-tool_blacklist = []
-
-[backend_openai]
-force_prompt_cache = false
-
 [database]
 path = "./data/llm_proxy.db"
 max_requests = 100
 cleanup_interval = 5
 
-[request_sanitization]
-# max_tokens_policy can be "preserve", "drop", or "drop_above"
-max_tokens_policy = "preserve"
-# Used only when max_tokens_policy = "drop_above"
-max_tokens_limit = 0
+# Backends: one section per upstream server, named however you like.
+# type can be "openai" (vLLM, llama.cpp and anything else speaking the
+# OpenAI API) or "ollama". Order matters: when several backends serve the
+# same model name, the first one listed wins.
+[backends.main]
+type = "openai"
+endpoint = "http://localhost:8008"
+timeout = 300
 
-[chat_text_injection]
-enabled = false
-text = "/nothink"
-# mode can be "first", "last" or "system"
-mode = "last"
+# [backends.ollama]
+# type = "ollama"
+# endpoint = "http://localhost:11435"
 
-[stream_override]
-# Controls how the proxy talks to the backend, not what clients receive
-# (clients always get back the format they requested).
-# mode can be "passthrough", "always", or "never"
-# "passthrough" asks the backend for whatever the client requested
-# "always" always asks the backend to stream
-# "never" always asks the backend for a single non-streamed response
-mode = "passthrough"
+# Aliases: stable names for clients to use. Each points at exactly one
+# backend and model, so swapping models is a one-line change here.
+[aliases]
+# house = { backend = "main", model = "gemma4-31b" }
 
-[ollama_overrides]
-# Force the Ollama-native "think" flag on outbound /api/chat requests.
-# Only affects the Ollama backend (the OpenAI backend has no equivalent).
-#   "passthrough" - do not touch think (default)
-#   "off"         - force think:false (disable model reasoning)
-#   "on"          - force think:true
-thinking = "passthrough"
-
-[gemma_4_fix]
-# Self-contained mitigation for known Gemma 4 + vLLM streaming corruption bugs:
-# leaked tool-call control tokens and leaked reasoning-channel tokens showing
-# up in the content field instead of being handled correctly. Only relevant
-# when backend.type = "openai" and serving Gemma 4 via vLLM's gemma4
-# tool-call/reasoning parsers. See docs/ for background.
-enabled = false
+# Per-model settings, matched by the exact model name the backend reports.
+# A model without a block gets no tweaks. Every key is optional.
+# [backends.main.models."gemma4-31b"]
+# Gemma 4 + vLLM streaming-corruption mitigation (openai backends only).
+# gemma_4_fix = false
+# Send cache_prompt=true (openai backends only).
+# force_prompt_cache = false
+# Tool names to strip from chat requests.
+# tool_blacklist = []
+# How the proxy asks the backend to respond (clients always get the format
+# they requested): "passthrough", "always" or "never".
+# stream_override = "passthrough"
+# Incoming max_tokens / num_predict: "preserve", "drop" or "drop_above".
+# max_tokens_policy = "preserve"
+# Used only when max_tokens_policy = "drop_above".
+# max_tokens_limit = 0
+# Force Ollama's think flag (ollama backends only): "passthrough", "off" or
+# "on".
+# ollama_thinking = "passthrough"
+#
+# Text appended to a chat message. mode can be "first", "last" or "system".
+# [backends.main.models."gemma4-31b".chat_text_injection]
+# text = "/nothink"
+# mode = "last"

@@ -89,7 +89,7 @@ First, create your `config.toml` from the example:
 cp config.toml.example config.toml
 ```
 
-The default `database.path = "./data/llm_proxy.db"` resolves to `/app/data/llm_proxy.db` because the image runs from `/app`. Edit `backend.endpoint` for wherever your backend is reachable; a backend running on the Docker host will generally need `host.docker.internal` instead of `localhost`.
+The default `database.path = "./data/llm_proxy.db"` resolves to `/app/data/llm_proxy.db` because the image runs from `/app`. Edit each `[backends.<name>]` `endpoint` for wherever that backend is reachable; a backend running on the Docker host will generally need `host.docker.internal` instead of `localhost`.
 
 ### 2. Create Docker Compose Override
 
@@ -249,7 +249,7 @@ docker-compose up -d
 ### Cannot connect to backend
 
 If the backend is running on your host machine:
-- Use `host.docker.internal` instead of `localhost` in your `backend.endpoint`
+- Use `host.docker.internal` instead of `localhost` in your backend `endpoint`
 - Example: `endpoint = "http://host.docker.internal:8008"`
 - The example uses `localhost`, so change it when the backend runs on the Docker host
 

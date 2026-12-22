@@ -66,9 +66,11 @@ func (h *GenerateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	applyGenerateRequestSanitization(&req, h.config)
+	settings := requestSettings(h.config, req.Model)
+	req.Proxy = proxyOptions(settings)
+	applyGenerateRequestSanitization(&req, settings, h.config.Server.Verbose)
 	clientWantsStream := req.Stream
-	req.Stream = resolveStream(clientWantsStream, h.config)
+	req.Stream = resolveStream(clientWantsStream, settings)
 
 	// Log request messages if enabled
 	if h.config.Server.LogMessages {
@@ -213,7 +215,7 @@ func (h *GenerateHandler) logRequest(startTime time.Time, req models.GenerateReq
 		StatusCode:       statusCode,
 		LatencyMs:        latency,
 		Stream:           stream,
-		BackendType:      h.config.Backend.Type,
+		BackendType:      primaryBackendType(h.config),
 		Error:            errMsg,
 		FrontendURL:      fmt.Sprintf("http://%s:%d/api/generate", h.config.Server.Host, h.config.Server.Port),
 		BackendURL:       backendURL,
@@ -239,7 +241,7 @@ func (h *GenerateHandler) logInvalidRequest(startTime time.Time, frontendReq str
 		Method:          "POST",
 		StatusCode:      http.StatusBadRequest,
 		LatencyMs:       time.Since(startTime).Milliseconds(),
-		BackendType:     h.config.Backend.Type,
+		BackendType:     primaryBackendType(h.config),
 		Error:           errMsg,
 		FrontendURL:     fmt.Sprintf("http://%s:%d/api/generate", h.config.Server.Host, h.config.Server.Port),
 		FrontendRequest: frontendReq,

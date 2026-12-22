@@ -188,10 +188,7 @@ func TestOpenAIChatCompletionsHandlerPreservesMultimodalContentInBackendRequest(
 	}
 	defer db.Close()
 
-	cfg := &config.Config{
-		Server:  config.ServerConfig{Host: "127.0.0.1", Port: 11434},
-		Backend: config.BackendConfig{Type: "openai"},
-	}
+	cfg := newTestConfig("openai")
 	backend := &recordingChatBackend{}
 	handler := NewOpenAIChatCompletionsHandler(backend, db, cfg)
 
@@ -238,15 +235,7 @@ func TestOpenAIChatCompletionsHandler(t *testing.T) {
 	}
 	defer db.Close()
 
-	cfg := &config.Config{
-		Server: config.ServerConfig{
-			Host: "127.0.0.1",
-			Port: 11434,
-		},
-		Backend: config.BackendConfig{
-			Type: "ollama",
-		},
-	}
+	cfg := newTestConfig("ollama")
 	handler := NewOpenAIChatCompletionsHandler(fakeChatBackend{}, db, cfg)
 
 	body := `{"model":"test-model","messages":[{"role":"user","content":"hello"}]}`
@@ -475,14 +464,9 @@ func TestOpenAIChatCompletionsHandlerCarriesRawOpenAIFields(t *testing.T) {
 	}
 	defer db.Close()
 
-	cfg := &config.Config{
-		Backend: config.BackendConfig{
-			ToolBlacklist: []string{"terminal"},
-		},
-		RequestSanitization: config.RequestSanitizationConfig{
-			MaxTokensPolicy: "drop",
-		},
-	}
+	cfg := newTestConfig("openai")
+	testSettings(cfg).ToolBlacklist = []string{"terminal"}
+	testSettings(cfg).MaxTokensPolicy = "drop"
 	backend := &recordingChatBackend{}
 	handler := NewOpenAIChatCompletionsHandler(backend, db, cfg)
 

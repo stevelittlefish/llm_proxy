@@ -14,9 +14,9 @@ const (
 	maxTokensPolicyDropAbove = "drop_above"
 )
 
-func applyOpenAIChatRequestSanitization(req *models.OpenAIChatRequest, raw map[string]json.RawMessage, cfg *config.Config) {
-	if shouldDropMaxTokens(req.MaxTokens, cfg) {
-		if cfg.Server.Verbose {
+func applyOpenAIChatRequestSanitization(req *models.OpenAIChatRequest, raw map[string]json.RawMessage, s config.ModelSettings, verbose bool) {
+	if shouldDropMaxTokens(req.MaxTokens, s) {
+		if verbose {
 			log.Printf("Dropping max_tokens: %d", req.MaxTokens)
 		}
 		req.MaxTokens = 0
@@ -24,21 +24,21 @@ func applyOpenAIChatRequestSanitization(req *models.OpenAIChatRequest, raw map[s
 	}
 }
 
-func applyChatRequestSanitization(req *models.ChatRequest, cfg *config.Config) {
-	sanitizeOptionsMaxTokens(req.Options, cfg)
+func applyChatRequestSanitization(req *models.ChatRequest, s config.ModelSettings, verbose bool) {
+	sanitizeOptionsMaxTokens(req.Options, s, verbose)
 	if len(req.Options) == 0 {
 		req.Options = nil
 	}
 }
 
-func applyGenerateRequestSanitization(req *models.GenerateRequest, cfg *config.Config) {
-	sanitizeOptionsMaxTokens(req.Options, cfg)
+func applyGenerateRequestSanitization(req *models.GenerateRequest, s config.ModelSettings, verbose bool) {
+	sanitizeOptionsMaxTokens(req.Options, s, verbose)
 	if len(req.Options) == 0 {
 		req.Options = nil
 	}
 }
 
-func sanitizeOptionsMaxTokens(options map[string]interface{}, cfg *config.Config) {
+func sanitizeOptionsMaxTokens(options map[string]interface{}, s config.ModelSettings, verbose bool) {
 	if options == nil {
 		return
 	}
@@ -53,24 +53,24 @@ func sanitizeOptionsMaxTokens(options map[string]interface{}, cfg *config.Config
 		return
 	}
 
-	if shouldDropMaxTokens(maxTokens, cfg) {
-		if cfg.Server.Verbose {
+	if shouldDropMaxTokens(maxTokens, s) {
+		if verbose {
 			log.Printf("Dropping options.num_predict: %d", maxTokens)
 		}
 		delete(options, "num_predict")
 	}
 }
 
-func shouldDropMaxTokens(maxTokens int, cfg *config.Config) bool {
+func shouldDropMaxTokens(maxTokens int, s config.ModelSettings) bool {
 	if maxTokens <= 0 {
 		return false
 	}
 
-	switch cfg.RequestSanitization.MaxTokensPolicy {
+	switch s.MaxTokensPolicy {
 	case maxTokensPolicyDrop:
 		return true
 	case maxTokensPolicyDropAbove:
-		return maxTokens > cfg.RequestSanitization.MaxTokensLimit
+		return maxTokens > s.MaxTokensLimit
 	default:
 		return false
 	}

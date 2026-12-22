@@ -10,6 +10,13 @@ import (
 
 // Ollama API types
 
+// ProxyOptions carries per-model behaviour switches from the proxy's
+// config to the backend. Never sent upstream.
+type ProxyOptions struct {
+	ForcePromptCache bool // OpenAI backend: send cache_prompt=true
+	Gemma4Fix        bool // OpenAI backend: Gemma 4 streaming mitigation
+}
+
 // GenerateRequest represents an Ollama generate request
 type GenerateRequest struct {
 	Model     string                 `json:"model"`
@@ -22,6 +29,7 @@ type GenerateRequest struct {
 	Template  string                 `json:"template,omitempty"`
 	Raw       bool                   `json:"raw,omitempty"`
 	KeepAlive string                 `json:"keep_alive,omitempty"`
+	Proxy     ProxyOptions           `json:"-"`
 }
 
 // UnmarshalJSON accepts both of Ollama's documented keep_alive forms: duration
@@ -78,6 +86,7 @@ type ChatRequest struct {
 	KeepAlive string                     `json:"keep_alive,omitempty"`
 	Think     *bool                      `json:"think,omitempty"` // Ollama-native "thinking" toggle; nil = leave to backend default
 	OpenAIRaw map[string]json.RawMessage `json:"-"`
+	Proxy     ProxyOptions               `json:"-"`
 }
 
 // UnmarshalJSON accepts both duration strings and numeric seconds for

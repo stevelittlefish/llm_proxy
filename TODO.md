@@ -98,16 +98,16 @@ ollama_thinking = "off"              # passthrough | off | on
 ## Checklist
 
 ### Config (`config/`)
-- [ ] New `Config` shape: `[backends.<name>]`, `[aliases]`,
+- [x] New `Config` shape: `[backends.<name>]`, `[aliases]`,
       `[backends.<name>.models."<model>"]`. Keep the strict rejection of
       unknown keys.
-- [ ] Validate: at least one backend, valid types, aliases reference
+- [x] Validate: at least one backend, valid types, aliases reference
       existing backends, enum values inside model settings are valid.
-- [ ] Preserve backend order from the file (TOML maps are unordered, so
+- [x] Preserve backend order from the file (TOML maps are unordered, so
       read the key order from the decoder metadata).
-- [ ] Detect the old format and fail with a helpful message and a README
+- [x] Detect the old format and fail with a helpful message and a README
       link (and optionally a printed translation).
-- [ ] Tests: loading the new format, defaults, invalid values, unknown
+- [x] Tests: loading the new format, defaults, invalid values, unknown
       alias backend, old-format detection.
 
 ### Routing (`backend/`)
@@ -126,14 +126,17 @@ ollama_thinking = "off"              # passthrough | off | on
       the upstream name.
 
 ### Per-model settings (`handlers/`, `backend/`)
-- [ ] Look up the settings for the resolved (backend, model) and apply
-      them instead of the global config, across `/v1/chat/completions`,
-      `/api/chat` and `/api/generate`. Handlers will need the resolution
+- [x] Look up the settings for (backend, model) and apply them instead
+      of the global config, across `/v1/chat/completions`, `/api/chat`
+      and `/api/generate`.
+- [ ] Use the router's resolved (backend, upstream model) for that
+      lookup. Today `handlers/model_settings.go` assumes the first
+      backend and the requested model name. Handlers need the resolution
       result before mutating the request, so routing has to be exposed
       to them, not hidden entirely inside the router.
-- [ ] `gemma_4_fix` and `force_prompt_cache` become per-request options
+- [x] `gemma_4_fix` and `force_prompt_cache` become per-request options
       rather than `OpenAIBackend` constructor arguments.
-- [ ] Spy-backend parity tests across the three endpoints showing a
+- [x] Spy-backend parity tests across the three endpoints showing a
       setting applies only to its model.
 
 ### Logging and UI
@@ -141,13 +144,16 @@ ollama_thinking = "off"              # passthrough | off | on
       requested model (add columns with a migration that tolerates
       existing databases).
 - [ ] Show them in `/logs`, `/logs/details` and `/api/logs`.
-- [ ] Home page: list the backends, aliases and per-model settings.
+- [x] Home page: list the backends, aliases and per-model settings.
+- [ ] Home page: show which aliases and models are currently live.
 
 ### Docs
-- [ ] Rewrite `config.toml.example` in the new format.
-- [ ] README: the new configuration section, and a "Migrating from the
+- [x] Rewrite `config.toml.example` in the new format.
+- [x] README: the new configuration section, and a "Migrating from the
       single-backend config" section that the startup error links to.
-- [ ] Update `AGENTS.md` and `DOCKER.md` to match.
+- [x] Update `AGENTS.md` and `DOCKER.md` to match.
+- [ ] Once routing works, drop the "work in progress" note in README
+      and AGENTS.md, and the startup warning in `main.go`.
 
 ## Wishlist (not now)
 

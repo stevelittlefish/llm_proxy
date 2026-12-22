@@ -3,220 +3,145 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
 
-func TestLoadRequestSanitizationConfig(t *testing.T) {
-	path := writeTestConfig(t, `
-[backend]
+const minimalBackend = `
+[backends.main]
 type = "openai"
 endpoint = "http://localhost:8008"
+`
 
-[request_sanitization]
+func TestLoadMultiBackendConfig(t *testing.T) {
+	path := writeTestConfig(t, `
+[backends.seaslug]
+type = "openai"
+endpoint = "http://seaslug:8008"
+timeout = 120
+
+[backends.strix]
+type = "openai"
+endpoint = "http://strix:8080"
+
+[backends.ollama]
+type = "ollama"
+endpoint = "http://ollama:11434"
+
+[aliases]
+house = { backend = "seaslug", model = "qwen4-32b" }
+coding-fast = { backend = "ollama", model = "qwen4:8b" }
+
+[backends.seaslug.models."gemma4-31b"]
+gemma_4_fix = true
+force_prompt_cache = true
+tool_blacklist = ["shell"]
+stream_override = "always"
 max_tokens_policy = "drop_above"
 max_tokens_limit = 8192
+
+[backends.seaslug.models."gemma4-31b".chat_text_injection]
+text = "/nothink"
+mode = "system"
+
+[backends.ollama.models."qwen4:8b"]
+ollama_thinking = "off"
 `)
 
 	cfg, err := Load(path)
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
-	if cfg.RequestSanitization.MaxTokensPolicy != "drop_above" {
-		t.Fatalf("MaxTokensPolicy = %q, want drop_above", cfg.RequestSanitization.MaxTokensPolicy)
+
+	if want := []string{"seaslug", "strix", "ollama"}; !reflect.DeepEqual(cfg.BackendOrder, want) {
+		t.Fatalf("BackendOrder = %v, want %v", cfg.BackendOrder, want)
 	}
-	if cfg.RequestSanitization.MaxTokensLimit != 8192 {
-		t.Fatalf("MaxTokensLimit = %d, want 8192", cfg.RequestSanitization.MaxTokensLimit)
+	if got := cfg.Backends["seaslug"]; got.Type != "openai" || got.Endpoint != "http://seaslug:8008" || got.Timeout != 120 {
+		t.Fatalf("seaslug backend = %+v", got)
+	}
+	if got := cfg.Backends["strix"].Timeout; got != 300 {
+		t.Fatalf("strix timeout = %d, want default 300", got)
+	}
+	if got := cfg.Aliases["house"]; got != (AliasConfig{Backend: "seaslug", Model: "qwen4-32b"}) {
+		t.Fatalf("house alias = %+v", got)
+	}
+	if got := cfg.Aliases["coding-fast"]; got != (AliasConfig{Backend: "ollama", Model: "qwen4:8b"}) {
+		t.Fatalf("coding-fast alias = %+v", got)
+	}
+
+	gemma := cfg.ModelSettings("seaslug", "gemma4-31b")
+	want := ModelSettings{
+		Gemma4Fix:        true,
+		ForcePromptCache: true,
+		ToolBlacklist:    []string{"shell"},
+		StreamOverride:   "always",
+		MaxTokensPolicy:  "drop_above",
+		MaxTokensLimit:   8192,
+		OllamaThinking:   "passthrough",
+		ChatTextInjection: ChatTextInjectionConfig{
+			Text: "/nothink",
+			Mode: "system",
+		},
+	}
+	if !reflect.DeepEqual(gemma, want) {
+		t.Fatalf("gemma settings = %+v, want %+v", gemma, want)
+	}
+
+	qwen := cfg.ModelSettings("ollama", "qwen4:8b")
+	if qwen.OllamaThinking != "off" || qwen.StreamOverride != "passthrough" || qwen.ChatTextInjection.Mode != "last" {
+		t.Fatalf("qwen settings = %+v, want thinking off with defaults", qwen)
 	}
 }
 
-func TestLoadDefaultsRequestSanitizationPolicy(t *testing.T) {
+func TestModelSettingsAreExactMatchPerBackend(t *testing.T) {
 	path := writeTestConfig(t, `
-[backend]
+[backends.a]
 type = "openai"
-endpoint = "http://localhost:8008"
+endpoint = "http://a"
+
+[backends.b]
+type = "openai"
+endpoint = "http://b"
+
+[backends.a.models."gemma4-31b"]
+gemma_4_fix = true
 `)
 
 	cfg, err := Load(path)
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
-	if cfg.RequestSanitization.MaxTokensPolicy != "preserve" {
-		t.Fatalf("MaxTokensPolicy = %q, want preserve", cfg.RequestSanitization.MaxTokensPolicy)
+
+	if !cfg.ModelSettings("a", "gemma4-31b").Gemma4Fix {
+		t.Fatal("a/gemma4-31b: Gemma4Fix = false, want true")
+	}
+	for _, tc := range []struct{ backend, model string }{
+		{"b", "gemma4-31b"},     // same model, other backend
+		{"a", "gemma4-31b-q4"},  // similar name
+		{"a", "GEMMA4-31B"},     // case differs
+		{"missing", "anything"}, // unknown backend
+	} {
+		got := cfg.ModelSettings(tc.backend, tc.model)
+		if !reflect.DeepEqual(got, DefaultModelSettings()) {
+			t.Fatalf("%s/%s settings = %+v, want defaults", tc.backend, tc.model, got)
+		}
 	}
 }
 
-func TestLoadRejectsInvalidMaxTokensPolicy(t *testing.T) {
-	path := writeTestConfig(t, `
-[backend]
-type = "openai"
-endpoint = "http://localhost:8008"
-
-[request_sanitization]
-max_tokens_policy = "clamp"
-`)
-
-	_, err := Load(path)
-	if err == nil {
-		t.Fatal("Load() error = nil, want error")
+func TestDefaultModelSettings(t *testing.T) {
+	got := DefaultModelSettings()
+	if got.StreamOverride != "passthrough" || got.MaxTokensPolicy != "preserve" ||
+		got.OllamaThinking != "passthrough" || got.ChatTextInjection.Mode != "last" {
+		t.Fatalf("DefaultModelSettings() = %+v", got)
 	}
-	if !strings.Contains(err.Error(), "request_sanitization.max_tokens_policy") {
-		t.Fatalf("Load() error = %v, want max_tokens_policy error", err)
-	}
-}
-
-func TestLoadRejectsUnknownKeys(t *testing.T) {
-	path := writeTestConfig(t, `
-[backend]
-type = "openai"
-endpoint = "http://localhost:8008"
-unexpected = true
-`)
-
-	_, err := Load(path)
-	if err == nil {
-		t.Fatal("Load() error = nil, want error")
-	}
-	if !strings.Contains(err.Error(), "unknown keys") {
-		t.Fatalf("Load() error = %v, want unknown keys error", err)
-	}
-}
-
-func TestLoadRejectsInvalidChatTextInjectionMode(t *testing.T) {
-	path := writeTestConfig(t, `
-[backend]
-type = "openai"
-endpoint = "http://localhost:8008"
-
-[chat_text_injection]
-mode = "middle"
-`)
-
-	_, err := Load(path)
-	if err == nil {
-		t.Fatal("Load() error = nil, want error")
-	}
-	if !strings.Contains(err.Error(), "chat_text_injection.mode") {
-		t.Fatalf("Load() error = %v, want chat_text_injection.mode error", err)
-	}
-}
-
-func TestLoadStreamOverrideConfig(t *testing.T) {
-	path := writeTestConfig(t, `
-[backend]
-type = "openai"
-endpoint = "http://localhost:8008"
-
-[stream_override]
-mode = "always"
-`)
-
-	cfg, err := Load(path)
-	if err != nil {
-		t.Fatalf("Load() error = %v", err)
-	}
-	if cfg.StreamOverride.Mode != "always" {
-		t.Fatalf("StreamOverride.Mode = %q, want always", cfg.StreamOverride.Mode)
-	}
-}
-
-func TestLoadDefaultsStreamOverrideMode(t *testing.T) {
-	path := writeTestConfig(t, `
-[backend]
-type = "openai"
-endpoint = "http://localhost:8008"
-`)
-
-	cfg, err := Load(path)
-	if err != nil {
-		t.Fatalf("Load() error = %v", err)
-	}
-	if cfg.StreamOverride.Mode != "passthrough" {
-		t.Fatalf("StreamOverride.Mode = %q, want passthrough", cfg.StreamOverride.Mode)
-	}
-}
-
-func TestLoadRejectsInvalidStreamOverrideMode(t *testing.T) {
-	path := writeTestConfig(t, `
-[backend]
-type = "openai"
-endpoint = "http://localhost:8008"
-
-[stream_override]
-mode = "sometimes"
-`)
-
-	_, err := Load(path)
-	if err == nil {
-		t.Fatal("Load() error = nil, want error")
-	}
-	if !strings.Contains(err.Error(), "stream_override.mode") {
-		t.Fatalf("Load() error = %v, want stream_override.mode error", err)
-	}
-}
-
-func TestLoadOllamaThinkingOverrideConfig(t *testing.T) {
-	path := writeTestConfig(t, `
-[backend]
-type = "ollama"
-endpoint = "http://localhost:11434"
-
-[ollama_overrides]
-thinking = "off"
-`)
-
-	cfg, err := Load(path)
-	if err != nil {
-		t.Fatalf("Load() error = %v", err)
-	}
-	if cfg.OllamaOverrides.Thinking != "off" {
-		t.Fatalf("OllamaOverrides.Thinking = %q, want off", cfg.OllamaOverrides.Thinking)
-	}
-}
-
-func TestLoadDefaultsOllamaThinkingOverrideMode(t *testing.T) {
-	path := writeTestConfig(t, `
-[backend]
-type = "ollama"
-endpoint = "http://localhost:11434"
-`)
-
-	cfg, err := Load(path)
-	if err != nil {
-		t.Fatalf("Load() error = %v", err)
-	}
-	if cfg.OllamaOverrides.Thinking != "passthrough" {
-		t.Fatalf("OllamaOverrides.Thinking = %q, want passthrough", cfg.OllamaOverrides.Thinking)
-	}
-}
-
-func TestLoadRejectsInvalidOllamaThinkingOverrideMode(t *testing.T) {
-	path := writeTestConfig(t, `
-[backend]
-type = "ollama"
-endpoint = "http://localhost:11434"
-
-[ollama_overrides]
-thinking = "false"
-`)
-
-	_, err := Load(path)
-	if err == nil {
-		t.Fatal("Load() error = nil, want error")
-	}
-	if !strings.Contains(err.Error(), "ollama_overrides.thinking") {
-		t.Fatalf("Load() error = %v, want ollama_overrides.thinking error", err)
+	if got.Gemma4Fix || got.ForcePromptCache || got.ChatTextInjection.Text != "" || len(got.ToolBlacklist) != 0 {
+		t.Fatalf("DefaultModelSettings() enables a tweak: %+v", got)
 	}
 }
 
 func TestLoadAppliesOperationalDefaults(t *testing.T) {
-	path := writeTestConfig(t, `
-[backend]
-type = "ollama"
-endpoint = "http://localhost:11434"
-`)
-
-	cfg, err := Load(path)
+	cfg, err := Load(writeTestConfig(t, minimalBackend))
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
@@ -226,8 +151,8 @@ endpoint = "http://localhost:11434"
 	if cfg.Server.Port != 11434 {
 		t.Fatalf("Server.Port = %d, want 11434", cfg.Server.Port)
 	}
-	if cfg.Backend.Timeout != 300 {
-		t.Fatalf("Backend.Timeout = %d, want 300", cfg.Backend.Timeout)
+	if cfg.Backends["main"].Timeout != 300 {
+		t.Fatalf("Timeout = %d, want 300", cfg.Backends["main"].Timeout)
 	}
 	if cfg.Database.Path != "./llm_proxy.db" {
 		t.Fatalf("Database.Path = %q, want ./llm_proxy.db", cfg.Database.Path)
@@ -235,43 +160,212 @@ endpoint = "http://localhost:11434"
 	if cfg.Database.MaxRequests != 100 || cfg.Database.CleanupInterval != 5 {
 		t.Fatalf("database cleanup defaults = (%d, %d), want (100, 5)", cfg.Database.MaxRequests, cfg.Database.CleanupInterval)
 	}
-	if cfg.ChatTextInjection.Mode != "last" {
-		t.Fatalf("ChatTextInjection.Mode = %q, want last", cfg.ChatTextInjection.Mode)
+}
+
+func TestLoadRejectsInvalidConfig(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		wantErr string
+	}{
+		{
+			name:    "no backends",
+			content: "[server]\nport = 1234\n",
+			wantErr: "no backends configured",
+		},
+		{
+			name:    "unknown key",
+			content: minimalBackend + "unexpected = true\n",
+			wantErr: "unknown keys",
+		},
+		{
+			name:    "invalid backend type",
+			content: "[backends.main]\ntype = \"lmstudio\"\nendpoint = \"http://x\"\n",
+			wantErr: "backends.main.type",
+		},
+		{
+			name:    "missing endpoint",
+			content: "[backends.main]\ntype = \"openai\"\n",
+			wantErr: "backends.main.endpoint",
+		},
+		{
+			name:    "alias to unknown backend",
+			content: minimalBackend + "[aliases]\nhouse = { backend = \"nope\", model = \"m\" }\n",
+			wantErr: `aliases.house: unknown backend "nope"`,
+		},
+		{
+			name:    "alias without model",
+			content: minimalBackend + "[aliases]\nhouse = { backend = \"main\" }\n",
+			wantErr: "aliases.house: model is required",
+		},
+		{
+			name:    "unknown model setting",
+			content: minimalBackend + "[backends.main.models.\"m\"]\nmystery = 1\n",
+			wantErr: "unknown keys",
+		},
+		{
+			name:    "invalid stream_override",
+			content: minimalBackend + "[backends.main.models.\"m\"]\nstream_override = \"sometimes\"\n",
+			wantErr: `backends.main.models."m".stream_override`,
+		},
+		{
+			name:    "invalid max_tokens_policy",
+			content: minimalBackend + "[backends.main.models.\"m\"]\nmax_tokens_policy = \"clamp\"\n",
+			wantErr: `backends.main.models."m".max_tokens_policy`,
+		},
+		{
+			name:    "negative max_tokens_limit",
+			content: minimalBackend + "[backends.main.models.\"m\"]\nmax_tokens_limit = -1\n",
+			wantErr: `backends.main.models."m".max_tokens_limit`,
+		},
+		{
+			name:    "invalid chat_text_injection mode",
+			content: minimalBackend + "[backends.main.models.\"m\".chat_text_injection]\ntext = \"x\"\nmode = \"middle\"\n",
+			wantErr: `backends.main.models."m".chat_text_injection.mode`,
+		},
+		{
+			name:    "invalid ollama_thinking",
+			content: "[backends.o]\ntype = \"ollama\"\nendpoint = \"http://o\"\n[backends.o.models.\"m\"]\nollama_thinking = \"false\"\n",
+			wantErr: `backends.o.models."m".ollama_thinking`,
+		},
+		{
+			name:    "ollama_thinking on openai backend",
+			content: minimalBackend + "[backends.main.models.\"m\"]\nollama_thinking = \"off\"\n",
+			wantErr: "only supported on ollama backends",
+		},
+		{
+			name:    "gemma_4_fix on ollama backend",
+			content: "[backends.o]\ntype = \"ollama\"\nendpoint = \"http://o\"\n[backends.o.models.\"m\"]\ngemma_4_fix = true\n",
+			wantErr: "gemma_4_fix: only supported on openai backends",
+		},
+		{
+			name:    "force_prompt_cache on ollama backend",
+			content: "[backends.o]\ntype = \"ollama\"\nendpoint = \"http://o\"\n[backends.o.models.\"m\"]\nforce_prompt_cache = true\n",
+			wantErr: "force_prompt_cache: only supported on openai backends",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Load(writeTestConfig(t, tt.content))
+			if err == nil {
+				t.Fatal("Load() error = nil, want error")
+			}
+			if !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("Load() error = %v, want it to contain %q", err, tt.wantErr)
+			}
+		})
 	}
 }
 
-func TestLoadGemma4FixConfig(t *testing.T) {
+func TestLoadRejectsLegacyConfigWithTranslation(t *testing.T) {
 	path := writeTestConfig(t, `
+[server]
+port = 11434
+
 [backend]
 type = "openai"
 endpoint = "http://localhost:8008"
+timeout = 120
+tool_blacklist = ["shell"]
+
+[backend_openai]
+force_prompt_cache = true
+
+[request_sanitization]
+max_tokens_policy = "drop_above"
+max_tokens_limit = 4096
+
+[chat_text_injection]
+enabled = true
+text = "/nothink"
+mode = "system"
+
+[stream_override]
+mode = "always"
 
 [gemma_4_fix]
 enabled = true
 `)
 
-	cfg, err := Load(path)
-	if err != nil {
-		t.Fatalf("Load() error = %v", err)
+	_, err := Load(path)
+	if err == nil {
+		t.Fatal("Load() error = nil, want legacy config error")
 	}
-	if !cfg.Gemma4Fix.Enabled {
-		t.Fatal("Gemma4Fix.Enabled = false, want true")
+	msg := err.Error()
+	for _, want := range []string{
+		"old single-backend config format",
+		migrationDocsURL,
+		"[backends.main]",
+		`endpoint = "http://localhost:8008"`,
+		"timeout = 120",
+		`[backends.main.models."YOUR-MODEL-NAME"]`,
+		"gemma_4_fix = true",
+		"force_prompt_cache = true",
+		`tool_blacklist = ["shell"]`,
+		`stream_override = "always"`,
+		`max_tokens_policy = "drop_above"`,
+		"max_tokens_limit = 4096",
+		`[backends.main.models."YOUR-MODEL-NAME".chat_text_injection]`,
+		`text = "/nothink"`,
+		`mode = "system"`,
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("legacy error missing %q; got:\n%s", want, msg)
+		}
 	}
 }
 
-func TestLoadDefaultsGemma4FixDisabled(t *testing.T) {
-	path := writeTestConfig(t, `
+// The translated snippet must itself load once the placeholder model name
+// and the rest of the file are in place.
+func TestLegacyTranslationLoads(t *testing.T) {
+	legacy := writeTestConfig(t, `
 [backend]
 type = "openai"
 endpoint = "http://localhost:8008"
+
+[chat_text_injection]
+enabled = true
+text = "/nothink"
+
+[gemma_4_fix]
+enabled = true
 `)
 
-	cfg, err := Load(path)
+	translated, err := translateLegacyConfig(legacy)
 	if err != nil {
-		t.Fatalf("Load() error = %v", err)
+		t.Fatalf("translateLegacyConfig() error = %v", err)
 	}
-	if cfg.Gemma4Fix.Enabled {
-		t.Fatal("Gemma4Fix.Enabled = true, want false (default off)")
+	cfg, err := Load(writeTestConfig(t, translated))
+	if err != nil {
+		t.Fatalf("Load(translated) error = %v\n%s", err, translated)
+	}
+	s := cfg.ModelSettings("main", "YOUR-MODEL-NAME")
+	if !s.Gemma4Fix || s.ChatTextInjection.Text != "/nothink" {
+		t.Fatalf("translated settings = %+v", s)
+	}
+}
+
+func TestLegacyTranslationWithoutTweaks(t *testing.T) {
+	legacy := writeTestConfig(t, `
+[backend]
+type = "ollama"
+endpoint = "http://localhost:11434"
+
+[chat_text_injection]
+enabled = false
+text = "/nothink"
+`)
+
+	translated, err := translateLegacyConfig(legacy)
+	if err != nil {
+		t.Fatalf("translateLegacyConfig() error = %v", err)
+	}
+	if strings.Contains(translated, "YOUR-MODEL-NAME") {
+		t.Fatalf("translation has a model block with no tweaks to put in it:\n%s", translated)
+	}
+	if _, err := Load(writeTestConfig(t, translated)); err != nil {
+		t.Fatalf("Load(translated) error = %v\n%s", err, translated)
 	}
 }
 

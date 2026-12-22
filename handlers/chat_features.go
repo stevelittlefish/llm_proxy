@@ -13,21 +13,21 @@ const (
 	ollamaThinkingOn  = "on"
 )
 
-func applyChatFeatures(req *models.ChatRequest, cfg *config.Config) {
-	if cfg.ChatTextInjection.Enabled && cfg.ChatTextInjection.Text != "" {
-		applyChatTextInjection(req, cfg)
+func applyChatFeatures(req *models.ChatRequest, s config.ModelSettings, verbose bool) {
+	if s.ChatTextInjection.Text != "" {
+		applyChatTextInjection(req, s.ChatTextInjection, verbose)
 	}
-	if len(cfg.Backend.ToolBlacklist) > 0 {
-		filterChatTools(req, cfg)
+	if len(s.ToolBlacklist) > 0 {
+		filterChatTools(req, s.ToolBlacklist, verbose)
 	}
-	applyOllamaThinkingOverride(req, cfg)
+	applyOllamaThinkingOverride(req, s.OllamaThinking, verbose)
 }
 
 // applyOllamaThinkingOverride forces the Ollama-native "think" flag when configured.
 // "passthrough" leaves whatever the client sent. Only affects the Ollama backend;
 // the OpenAI backend builds its own request and never forwards think.
-func applyOllamaThinkingOverride(req *models.ChatRequest, cfg *config.Config) {
-	switch cfg.OllamaOverrides.Thinking {
+func applyOllamaThinkingOverride(req *models.ChatRequest, mode string, verbose bool) {
+	switch mode {
 	case ollamaThinkingOff:
 		v := false
 		req.Think = &v
@@ -37,18 +37,18 @@ func applyOllamaThinkingOverride(req *models.ChatRequest, cfg *config.Config) {
 	default:
 		return
 	}
-	if cfg.Server.Verbose {
+	if verbose {
 		log.Printf("[VERBOSE] Ollama thinking override: think=%v", *req.Think)
 	}
 }
 
-func filterChatTools(req *models.ChatRequest, cfg *config.Config) {
+func filterChatTools(req *models.ChatRequest, toolBlacklist []string, verbose bool) {
 	if len(req.Tools) == 0 {
 		return
 	}
 
 	blacklist := make(map[string]bool)
-	for _, toolName := range cfg.Backend.ToolBlacklist {
+	for _, toolName := range toolBlacklist {
 		blacklist[toolName] = true
 	}
 
@@ -72,7 +72,7 @@ func filterChatTools(req *models.ChatRequest, cfg *config.Config) {
 			continue
 		}
 
-		if cfg.Server.Verbose {
+		if verbose {
 			log.Printf("[VERBOSE] Filtering out blacklisted tool: %s", toolName)
 		}
 	}
@@ -80,9 +80,9 @@ func filterChatTools(req *models.ChatRequest, cfg *config.Config) {
 	req.Tools = filteredTools
 }
 
-func applyChatTextInjection(req *models.ChatRequest, cfg *config.Config) {
-	injectionText := cfg.ChatTextInjection.Text
-	mode := cfg.ChatTextInjection.Mode
+func applyChatTextInjection(req *models.ChatRequest, injection config.ChatTextInjectionConfig, verbose bool) {
+	injectionText := injection.Text
+	mode := injection.Mode
 
 	if mode == "system" {
 		systemIndex := -1
@@ -97,14 +97,14 @@ func applyChatTextInjection(req *models.ChatRequest, cfg *config.Config) {
 			if strings.Contains(req.Messages[systemIndex].Content, injectionText) {
 				return
 			}
-			if cfg.Server.Verbose {
+			if verbose {
 				log.Printf("[VERBOSE] Injecting text into existing system message: %q", injectionText)
 			}
 			req.Messages[systemIndex].SetContent(req.Messages[systemIndex].Content + " " + injectionText)
 			return
 		}
 
-		if cfg.Server.Verbose {
+		if verbose {
 			log.Printf("[VERBOSE] Creating new system message with injected text: %q", injectionText)
 		}
 		systemMsg := models.Message{
@@ -139,7 +139,7 @@ func applyChatTextInjection(req *models.ChatRequest, cfg *config.Config) {
 		return
 	}
 
-	if cfg.Server.Verbose {
+	if verbose {
 		log.Printf("[VERBOSE] Injecting text into %s user message (index %d): %q", mode, targetIndex, injectionText)
 	}
 	req.Messages[targetIndex].SetContent(req.Messages[targetIndex].Content + " " + injectionText)
