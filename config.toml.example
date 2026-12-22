@@ -20,6 +20,9 @@ cleanup_interval = 5
 type = "openai"
 endpoint = "http://localhost:8008"
 timeout = 300
+# Optional: only list and route these exact model names by name (aliases
+# can still point at any model). Omit to allow every model.
+# allowed_models = ["gemma4-31b"]
 
 # [backends.ollama]
 # type = "ollama"

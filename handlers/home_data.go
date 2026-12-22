@@ -14,7 +14,9 @@ type HomeBackend struct {
 	Type     string
 	Endpoint string
 	Timeout  int
-	Models   []HomeModel
+	// AllowedModels is nil when every model is allowed.
+	AllowedModels []string
+	Models        []HomeModel
 }
 
 // HomeModel is one model's settings, summarised for display.
@@ -35,7 +37,7 @@ func NewHomeData(cfg *config.Config) map[string]interface{} {
 	backends := make([]HomeBackend, 0, len(cfg.BackendOrder))
 	for _, name := range cfg.BackendOrder {
 		b := cfg.Backends[name]
-		hb := HomeBackend{Name: name, Type: b.Type, Endpoint: b.Endpoint, Timeout: b.Timeout}
+		hb := HomeBackend{Name: name, Type: b.Type, Endpoint: b.Endpoint, Timeout: b.Timeout, AllowedModels: b.AllowedModels}
 		for _, model := range sortedKeys(b.Models) {
 			hb.Models = append(hb.Models, HomeModel{Name: model, Settings: describeSettings(*b.Models[model])})
 		}

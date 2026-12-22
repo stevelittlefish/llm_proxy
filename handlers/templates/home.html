@@ -223,6 +223,12 @@
                             <div class="info-label">Timeout</div>
                             <div class="info-value text">{{.Timeout}}s</div>
                         </div>
+                        {{if .AllowedModels}}
+                        <div class="info-item full-width">
+                            <div class="info-label">Allowed Models</div>
+                            <div class="info-value text">{{range $i, $m := .AllowedModels}}{{if $i}}, {{end}}{{$m}}{{end}}</div>
+                        </div>
+                        {{end}}
                         {{range .Models}}
                         <div class="info-item full-width">
                             <div class="info-label">Model: {{.Name}}</div>

@@ -49,6 +49,11 @@ type BackendConfig struct {
 	Endpoint string `toml:"endpoint"`
 	Timeout  int    `toml:"timeout"` // in seconds
 
+	// AllowedModels, if set, limits which of this backend's models are
+	// listed and routable by name. Aliases may still point at any model.
+	// Unset means every model the backend serves is allowed.
+	AllowedModels []string `toml:"allowed_models"`
+
 	// Models holds per-model settings, keyed by the exact model name the
 	// backend reports.
 	Models map[string]*ModelSettings `toml:"models"`
@@ -147,6 +152,14 @@ func Load(path string) (*Config, error) {
 
 	config.BackendOrder = backendOrder(metadata)
 
+	// An explicitly empty allowed_models would hide every model, which is
+	// almost certainly a mistake: removing the key is how to allow all.
+	for _, name := range config.BackendOrder {
+		if b := config.Backends[name]; b != nil && metadata.IsDefined("backends", name, "allowed_models") && len(b.AllowedModels) == 0 {
+			return nil, fmt.Errorf("backends.%s.allowed_models: empty list (remove the key to allow every model)", name)
+		}
+	}
+
 	if err := config.validate(); err != nil {
 		return nil, err
 	}
@@ -186,6 +199,11 @@ func (c *Config) validate() error {
 		}
 		if b.Endpoint == "" {
 			return fmt.Errorf("backends.%s.endpoint: required", name)
+		}
+		for _, m := range b.AllowedModels {
+			if m == "" {
+				return fmt.Errorf("backends.%s.allowed_models: empty model name", name)
+			}
 		}
 		if b.Timeout < 0 {
 			return fmt.Errorf("backends.%s.timeout: %d (must be 0 or greater)", name, b.Timeout)

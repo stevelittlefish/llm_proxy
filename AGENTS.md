@@ -65,6 +65,7 @@ GOCACHE=/tmp/llm_proxy_go_build CGO_ENABLED=0 go test ./...
 - Settings are looked up with `targetSettings(cfg, target)`, i.e. by the *resolved* backend and upstream model, never by the name the client sent (which may be an alias).
 - Handlers set the outbound model to `target.Model`, but responses and the `model` log column always use the name the client asked for. `/api/chat` and `/api/generate` overwrite `resp.Model` per chunk; the OpenAI handler already writes the requested name.
 - Resolve failures return 404 in the endpoint's own error format (`writeOllamaError` / `writeOpenAIError`) and are logged to SQLite.
+- A backend's optional `allowed_models` (`NamedBackend.Allowed`) limits which models are listed and routable by name; aliases bypass it by design. The router keeps the full live lists and filters at lookup/listing time, so alias visibility still works for non-allowed targets.
 - Model list/show handlers take a `ModelSource`, which both `*backend.Router` and any `backend.Backend` satisfy.
 - In handler tests, wrap a spy backend with `routeTo(spy)` (`handlers/testconfig_test.go`). For end-to-end routing tests with a real `backend.Router`, see `handlers/routing_test.go`.
 

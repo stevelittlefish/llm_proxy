@@ -28,6 +28,14 @@ type NamedBackend struct {
 	Name    string
 	Type    string
 	Backend Backend
+	// Allowed, if non-nil, is the set of model names that may be listed
+	// and routed to by name. Aliases are not restricted by it.
+	Allowed map[string]bool
+}
+
+// allows reports whether model may be listed and routed to by name.
+func (b NamedBackend) allows(model string) bool {
+	return b.Allowed == nil || b.Allowed[model]
 }
 
 // Target is where a request for a model name is sent.
@@ -48,7 +56,7 @@ type ModelNotFoundError struct {
 }
 
 func (e *ModelNotFoundError) Error() string {
-	return fmt.Sprintf("model not found: %q is not an alias and no backend is serving it", e.Model)
+	return fmt.Sprintf("model not found: %q is not an alias, and no backend is serving it or allows it", e.Model)
 }
 
 // Router resolves requested model names to backends and merges the
@@ -104,14 +112,21 @@ func NewRouterFromConfig(cfg *config.Config) (*Router, error) {
 		default:
 			return nil, fmt.Errorf("backend %q: invalid type %q", name, bc.Type)
 		}
-		backends = append(backends, NamedBackend{Name: name, Type: bc.Type, Backend: b})
+		nb := NamedBackend{Name: name, Type: bc.Type, Backend: b}
+		if bc.AllowedModels != nil {
+			nb.Allowed = make(map[string]bool, len(bc.AllowedModels))
+			for _, m := range bc.AllowedModels {
+				nb.Allowed[m] = true
+			}
+		}
+		backends = append(backends, nb)
 	}
 	return NewRouter(backends, cfg.Aliases)
 }
 
 // Resolve finds where a request for model should go. Aliases win over real
 // model names. A real name goes to the first backend, in config order,
-// currently serving it. There is no fallback: a name nobody serves is a
+// currently serving it and allowing it (see NamedBackend.Allowed). There is no fallback: a name nobody serves is a
 // *ModelNotFoundError.
 func (r *Router) Resolve(ctx context.Context, model string) (Target, error) {
 	if a, ok := r.aliases[model]; ok {
@@ -131,6 +146,9 @@ func (r *Router) Resolve(ctx context.Context, model string) (Target, error) {
 
 func (r *Router) findLive(live map[string][]models.ModelInfo, model string) (Target, bool) {
 	for _, b := range r.backends {
+		if !b.allows(model) {
+			continue
+		}
 		if _, ok := findModel(live[b.Name], model); ok {
 			return Target{Backend: b.Backend, BackendName: b.Name, BackendType: b.Type, Model: model}, true
 		}
@@ -139,8 +157,8 @@ func (r *Router) findLive(live map[string][]models.ModelInfo, model string) (Tar
 }
 
 // ListModels returns live aliases first (sorted by name), then every model
-// currently served, in backend order. An alias whose target isn't being
-// served is left out. A name served by several backends is listed once.
+// currently served and allowed, in backend order. An alias whose target
+// isn't being served is left out; aliases ignore allowed_models. A name served by several backends is listed once.
 // Backends that can't be reached contribute nothing.
 func (r *Router) ListModels(ctx context.Context) (models.ModelsResponse, error) {
 	live := r.cachedModels(ctx)
@@ -172,7 +190,7 @@ func (r *Router) ListModels(ctx context.Context) (models.ModelsResponse, error) 
 	for _, b := range r.backends {
 		for _, info := range live[b.Name] {
 			name := modelName(info)
-			if seen[name] {
+			if seen[name] || !b.allows(name) {
 				continue
 			}
 			seen[name] = true

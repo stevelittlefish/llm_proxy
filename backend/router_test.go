@@ -365,3 +365,108 @@ func TestNewRouterFromConfigKeepsOrder(t *testing.T) {
 		t.Fatalf("a backend = %T, want *OllamaBackend", r.backends[1].Backend)
 	}
 }
+
+func newAllowListFixture(t *testing.T, aliases map[string]config.AliasConfig) routerFixture {
+	t.Helper()
+	f := newRouterFixture(t, aliases)
+	// Backend "a" only allows gemma4; "b" allows everything.
+	f.router.backends[0].Allowed = map[string]bool{"gemma4": true}
+	f.router.byName["a"] = f.router.backends[0]
+	return f
+}
+
+func TestRouterAllowedModelsLimitsListing(t *testing.T) {
+	f := newAllowListFixture(t, nil)
+	f.a.setModels("gemma4", "ministral-fp16", "llama3")
+	f.b.setModels("qwen4")
+
+	resp, err := f.router.ListModels(context.Background())
+	if err != nil {
+		t.Fatalf("ListModels() error = %v", err)
+	}
+	var names []string
+	for _, m := range resp.Models {
+		names = append(names, m.Name)
+	}
+	if want := []string{"gemma4", "qwen4"}; !reflect.DeepEqual(names, want) {
+		t.Fatalf("ListModels() names = %v, want %v", names, want)
+	}
+}
+
+func TestRouterAllowedModelsRefusesOthersByName(t *testing.T) {
+	f := newAllowListFixture(t, nil)
+	f.a.setModels("gemma4", "ministral-fp16")
+
+	if _, err := f.router.Resolve(context.Background(), "gemma4"); err != nil {
+		t.Fatalf("Resolve(allowed) error = %v", err)
+	}
+	var notFound *ModelNotFoundError
+	if _, err := f.router.Resolve(context.Background(), "ministral-fp16"); !errors.As(err, &notFound) {
+		t.Fatalf("Resolve(not allowed) error = %v, want ModelNotFoundError", err)
+	}
+}
+
+// A name one backend disallows can still be served by a later backend
+// that allows it.
+func TestRouterAllowedModelsFallsThroughToNextBackend(t *testing.T) {
+	f := newAllowListFixture(t, nil)
+	f.a.setModels("gemma4", "qwen4")
+	f.b.setModels("qwen4")
+
+	got, err := f.router.Resolve(context.Background(), "qwen4")
+	if err != nil {
+		t.Fatalf("Resolve() error = %v", err)
+	}
+	if got.BackendName != "b" {
+		t.Fatalf("Resolve() backend = %q, want b (a doesn't allow qwen4)", got.BackendName)
+	}
+}
+
+// Aliases are chosen in config, so they may point at models the backend's
+// allow list leaves out, and still show in the model list.
+func TestRouterAliasIgnoresAllowedModels(t *testing.T) {
+	f := newAllowListFixture(t, map[string]config.AliasConfig{
+		"tiny": {Backend: "a", Model: "ministral-fp16"},
+	})
+	f.a.setModels("gemma4", "ministral-fp16")
+
+	got, err := f.router.Resolve(context.Background(), "tiny")
+	if err != nil {
+		t.Fatalf("Resolve(alias) error = %v", err)
+	}
+	if got.Model != "ministral-fp16" {
+		t.Fatalf("Resolve(alias) = %+v", got)
+	}
+
+	resp, err := f.router.ListModels(context.Background())
+	if err != nil {
+		t.Fatalf("ListModels() error = %v", err)
+	}
+	var names []string
+	for _, m := range resp.Models {
+		names = append(names, m.Name)
+	}
+	if want := []string{"tiny", "gemma4"}; !reflect.DeepEqual(names, want) {
+		t.Fatalf("ListModels() names = %v, want %v", names, want)
+	}
+}
+
+func TestNewRouterFromConfigAllowedModels(t *testing.T) {
+	cfg := &config.Config{
+		Backends: map[string]*config.BackendConfig{
+			"o":   {Type: "ollama", Endpoint: "http://o", Timeout: 1, AllowedModels: []string{"gemma4"}},
+			"all": {Type: "openai", Endpoint: "http://all", Timeout: 1},
+		},
+		BackendOrder: []string{"o", "all"},
+	}
+	r, err := NewRouterFromConfig(cfg)
+	if err != nil {
+		t.Fatalf("NewRouterFromConfig() error = %v", err)
+	}
+	if !reflect.DeepEqual(r.backends[0].Allowed, map[string]bool{"gemma4": true}) {
+		t.Fatalf("o Allowed = %v", r.backends[0].Allowed)
+	}
+	if r.backends[1].Allowed != nil {
+		t.Fatalf("all Allowed = %v, want nil (everything allowed)", r.backends[1].Allowed)
+	}
+}

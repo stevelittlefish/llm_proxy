@@ -129,6 +129,28 @@ gemma_4_fix = true
 	}
 }
 
+func TestLoadAllowedModels(t *testing.T) {
+	cfg, err := Load(writeTestConfig(t, `
+[backends.ollama]
+type = "ollama"
+endpoint = "http://o"
+allowed_models = ["gemma4:31b", "hf.co/x/y:Q4_K_M"]
+
+[backends.vllm]
+type = "openai"
+endpoint = "http://v"
+`))
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if want := []string{"gemma4:31b", "hf.co/x/y:Q4_K_M"}; !reflect.DeepEqual(cfg.Backends["ollama"].AllowedModels, want) {
+		t.Fatalf("AllowedModels = %v, want %v", cfg.Backends["ollama"].AllowedModels, want)
+	}
+	if cfg.Backends["vllm"].AllowedModels != nil {
+		t.Fatalf("AllowedModels when omitted = %v, want nil (all allowed)", cfg.Backends["vllm"].AllowedModels)
+	}
+}
+
 func TestDefaultModelSettings(t *testing.T) {
 	got := DefaultModelSettings()
 	if got.StreamOverride != "passthrough" || got.MaxTokensPolicy != "preserve" ||
@@ -187,6 +209,16 @@ func TestLoadRejectsInvalidConfig(t *testing.T) {
 			name:    "missing endpoint",
 			content: "[backends.main]\ntype = \"openai\"\n",
 			wantErr: "backends.main.endpoint",
+		},
+		{
+			name:    "empty allowed_models",
+			content: minimalBackend + "allowed_models = []\n",
+			wantErr: "backends.main.allowed_models: empty list",
+		},
+		{
+			name:    "empty name in allowed_models",
+			content: minimalBackend + "allowed_models = [\"a\", \"\"]\n",
+			wantErr: "backends.main.allowed_models: empty model name",
 		},
 		{
 			name:    "alias to unknown backend",

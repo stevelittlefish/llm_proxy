@@ -199,14 +199,14 @@ ollama_thinking = "off"
 Every request names a model. The proxy decides where it goes like this:
 
 1. **Alias:** if the name is in `[aliases]`, the request goes to that alias's backend, with the alias's model name sent upstream. Aliases take priority over real model names.
-2. **Real model name:** otherwise the proxy looks for a backend currently serving that exact name, checking backends in config order, and the first match wins.
+2. **Real model name:** otherwise the proxy looks for a backend currently serving that exact name (and allowing it, if the backend has `allowed_models`), checking backends in config order, and the first match wins.
 3. **Anything else** gets a `404` (`{"error": "..."}` on Ollama endpoints, an OpenAI-style `model_not_found` error on `/v1/chat/completions`). There is no fallback to some other model.
 
 Responses always carry the model name the client asked for. The request log records the requested name, the backend type and the backend URL.
 
 The proxy learns which models each backend serves by asking it (`/v1/models` or `/api/tags`), so starting or stopping models on a server needs no proxy restart. The lists are cached for 10 seconds and refreshed in the background, and refetched straight away when a request names a model that isn't in them. A backend that can't be reached simply contributes no models: connecting gives up after 5 seconds, separately from the backend's `timeout`.
 
-`/v1/models` and `/api/tags` list the aliases first (only those whose target model is currently being served), then every model currently served by any backend.
+`/v1/models` and `/api/tags` list the aliases first (only those whose target model is currently being served), then every model currently served by any backend, minus models left out of a backend's `allowed_models`.
 
 Per-model settings are looked up for the backend and upstream model a request was routed to, so settings for `qwen4:8b` apply whether a client asks for `qwen4:8b` or for an alias pointing at it.
 
@@ -237,6 +237,15 @@ Each `[backends.<name>]` section describes one upstream server. The name is your
   - For llama.cpp: typically `http://localhost:8080`
   - For Ollama: typically `http://localhost:11434`
 - `timeout`: Request timeout in seconds (default: `300`)
+- `allowed_models`: Optional list of exact model names this backend may list and serve by name. When set, every other model on the backend is hidden from `/v1/models` and `/api/tags`, and requesting it by name gets a `404`. Aliases are not restricted by it, and can point at any model the backend serves. Omit it to allow everything; an empty list is rejected.
+
+```toml
+[backends.ollama]
+type = "ollama"
+endpoint = "http://localhost:11434"
+# Only advertise these two of the dozens of models on this Ollama box.
+allowed_models = ["gemma4:31b", "qwen4:8b"]
+```
 
 Backends are listed in priority order: when several backends serve the same model name, the first one in the file wins.
 

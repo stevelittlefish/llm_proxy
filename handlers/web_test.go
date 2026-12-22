@@ -40,7 +40,7 @@ func TestHomeHandlerDisplaysConfigSettings(t *testing.T) {
 					"plain-model": {StreamOverride: "passthrough", MaxTokensPolicy: "preserve"},
 				},
 			},
-			"ollama": {Type: "ollama", Endpoint: "http://ollama:11434", Timeout: 300},
+			"ollama": {Type: "ollama", Endpoint: "http://ollama:11434", Timeout: 300, AllowedModels: []string{"gemma4:31b", "qwen4:8b"}},
 		},
 		BackendOrder: []string{"seaslug", "ollama"},
 		Aliases: map[string]config.AliasConfig{
@@ -72,6 +72,8 @@ func TestHomeHandlerDisplaysConfigSettings(t *testing.T) {
 		"Aliases",
 		"house",
 		"gemma4-31b on seaslug",
+		"Allowed Models",
+		"gemma4:31b, qwen4:8b",
 		"Verbose Logs",
 		"/tmp/llm_proxy.db",
 		"250",
