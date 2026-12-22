@@ -456,99 +456,91 @@ func (o *OpenAIBackend) scanGemma4ChatStream(ctx context.Context, body io.Reader
 		}
 		choice := openaiResp.Choices[0]
 
+		if choice.Delta != nil {
+			role := choice.Delta.Role
+			if role == "" {
+				role = "assistant"
+			}
+
+			// Reasoning arrives on its own field (vLLM's reasoning parser), so it
+			// bypasses the content filter; stop forwarding it once a leak is
+			// suspected, like everything else from a corrupted attempt.
+			if choice.Delta.Thinking != "" && !filter.Suspect() {
+				select {
+				case respChan <- models.ChatResponse{
+					Model:     model,
+					CreatedAt: time.Now(),
+					Message:   models.Message{Role: role, Thinking: choice.Delta.Thinking},
+					Done:      false,
+				}:
+				case <-ctx.Done():
+					return finish()
+				}
+			}
+
+			if choice.Delta.Content != "" {
+				if safe := filter.Feed(choice.Delta.Content); safe != "" {
+					tokenCount++
+					forwarded.WriteString(safe)
+
+					select {
+					case respChan <- models.ChatResponse{
+						Model:     model,
+						CreatedAt: time.Now(),
+						Message: models.Message{
+							Role:    role,
+							Content: safe,
+						},
+						Done: false,
+					}:
+					case <-ctx.Done():
+						return finish()
+					}
+				}
+			}
+
+			if len(choice.Delta.ToolCalls) > 0 {
+				for _, tc := range choice.Delta.ToolCalls {
+					tcMap, ok := tc.(map[string]interface{})
+					if !ok {
+						continue
+					}
+
+					index := 0
+					if idx, ok := tcMap["index"].(float64); ok {
+						index = int(idx)
+					}
+
+					if _, exists := toolCallsState[index]; !exists {
+						toolCallsState[index] = struct {
+							ID        string
+							Name      string
+							Arguments string
+						}{}
+					}
+					state := toolCallsState[index]
+
+					if id, ok := tcMap["id"].(string); ok && id != "" {
+						state.ID = id
+					}
+					if fn, ok := tcMap["function"].(map[string]interface{}); ok {
+						if name, ok := fn["name"].(string); ok && name != "" {
+							state.Name = name
+						}
+						if args, ok := fn["arguments"].(string); ok {
+							state.Arguments += args
+						}
+					}
+
+					toolCallsState[index] = state
+				}
+			}
+		}
+
 		if choice.FinishReason != "" && choice.FinishReason != "null" {
 			doneReason = choice.FinishReason
 			sendToolCalls()
 			continue
-		}
-
-		if choice.Delta == nil {
-			continue
-		}
-
-		if len(choice.Delta.ToolCalls) > 0 {
-			for _, tc := range choice.Delta.ToolCalls {
-				tcMap, ok := tc.(map[string]interface{})
-				if !ok {
-					continue
-				}
-
-				index := 0
-				if idx, ok := tcMap["index"].(float64); ok {
-					index = int(idx)
-				}
-
-				if _, exists := toolCallsState[index]; !exists {
-					toolCallsState[index] = struct {
-						ID        string
-						Name      string
-						Arguments string
-					}{}
-				}
-				state := toolCallsState[index]
-
-				if id, ok := tcMap["id"].(string); ok && id != "" {
-					state.ID = id
-				}
-				if fn, ok := tcMap["function"].(map[string]interface{}); ok {
-					if name, ok := fn["name"].(string); ok && name != "" {
-						state.Name = name
-					}
-					if args, ok := fn["arguments"].(string); ok {
-						state.Arguments += args
-					}
-				}
-
-				toolCallsState[index] = state
-			}
-			continue
-		}
-
-		role := choice.Delta.Role
-		if role == "" {
-			role = "assistant"
-		}
-
-		// Reasoning arrives on its own field (vLLM's reasoning parser), so it
-		// bypasses the content filter; stop forwarding it once a leak is
-		// suspected, like everything else from a corrupted attempt.
-		if choice.Delta.Thinking != "" && !filter.Suspect() {
-			select {
-			case respChan <- models.ChatResponse{
-				Model:     model,
-				CreatedAt: time.Now(),
-				Message:   models.Message{Role: role, Thinking: choice.Delta.Thinking},
-				Done:      false,
-			}:
-			case <-ctx.Done():
-				return finish()
-			}
-		}
-
-		if choice.Delta.Content == "" {
-			continue
-		}
-
-		safe := filter.Feed(choice.Delta.Content)
-		if safe == "" {
-			continue
-		}
-
-		tokenCount++
-		forwarded.WriteString(safe)
-
-		select {
-		case respChan <- models.ChatResponse{
-			Model:     model,
-			CreatedAt: time.Now(),
-			Message: models.Message{
-				Role:    role,
-				Content: safe,
-			},
-			Done: false,
-		}:
-		case <-ctx.Done():
-			return finish()
 		}
 	}
 
