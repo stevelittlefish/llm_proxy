@@ -167,7 +167,7 @@ func serveSanitizationRequest(t *testing.T, endpoint string, backend *sanitizati
 
 	switch endpoint {
 	case "openai_chat":
-		handler = NewOpenAIChatCompletionsHandler(backend, db, cfg)
+		handler = NewOpenAIChatCompletionsHandler(routeTo(backend), db, cfg)
 		path = "/v1/chat/completions"
 		body = marshalSanitizationBody(t, models.OpenAIChatRequest{
 			Model:     "test-model",
@@ -175,7 +175,7 @@ func serveSanitizationRequest(t *testing.T, endpoint string, backend *sanitizati
 			MaxTokens: maxTokens,
 		})
 	case "ollama_chat":
-		handler = NewChatHandler(backend, db, cfg)
+		handler = NewChatHandler(routeTo(backend), db, cfg)
 		path = "/api/chat"
 		body = marshalSanitizationBody(t, models.ChatRequest{
 			Model:    "test-model",
@@ -185,7 +185,7 @@ func serveSanitizationRequest(t *testing.T, endpoint string, backend *sanitizati
 			},
 		})
 	case "ollama_generate":
-		handler = NewGenerateHandler(backend, db, cfg)
+		handler = NewGenerateHandler(routeTo(backend), db, cfg)
 		path = "/api/generate"
 		body = marshalSanitizationBody(t, models.GenerateRequest{
 			Model:  "test-model",

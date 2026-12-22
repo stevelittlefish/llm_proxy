@@ -17,17 +17,17 @@ import (
 
 // ChatHandler handles /api/chat requests
 type ChatHandler struct {
-	backend backend.Backend
-	db      *database.DB
-	config  *config.Config
+	router ModelRouter
+	db     *database.DB
+	config *config.Config
 }
 
 // NewChatHandler creates a new chat handler
-func NewChatHandler(backend backend.Backend, db *database.DB, config *config.Config) *ChatHandler {
+func NewChatHandler(router ModelRouter, db *database.DB, config *config.Config) *ChatHandler {
 	return &ChatHandler{
-		backend: backend,
-		db:      db,
-		config:  config,
+		router: router,
+		db:     db,
+		config: config,
 	}
 }
 
@@ -69,7 +69,19 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	originalLastMessage := lastMessageContent(req.Messages)
 	originalMessages := cloneMessages(req.Messages)
 
-	settings := requestSettings(h.config, req.Model)
+	requestedModel := req.Model
+	target, err := h.router.Resolve(r.Context(), requestedModel)
+	if err != nil {
+		log.Printf("Chat request: %v", err)
+		status := routeErrorStatus(err)
+		h.logRequest(startTime, requestedModel, target, req.Stream, originalMessages, "", status, err.Error(), string(bodyBytes), "", "", "", "", originalLastMessage)
+		writeOllamaError(w, status, err.Error())
+		return
+	}
+	logRoute(h.config.Server.Verbose, requestedModel, target)
+	req.Model = target.Model
+
+	settings := targetSettings(h.config, target)
 	req.Proxy = proxyOptions(settings)
 	applyChatRequestSanitization(&req, settings, h.config.Server.Verbose)
 	applyChatFeatures(&req, settings, h.config.Server.Verbose)
@@ -91,10 +103,10 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	frontendReqJSON := bodyBytes
 
 	// Call backend
-	respChan, backendMeta, err := h.backend.Chat(r.Context(), req)
+	respChan, backendMeta, err := target.Backend.Chat(r.Context(), req)
 	if err != nil {
 		log.Printf("Backend error: %v", err)
-		h.logRequest(startTime, req.Model, clientWantsStream, originalMessages, "", http.StatusInternalServerError, err.Error(), string(frontendReqJSON), "", backendMeta.RawRequest, backendMeta.RawResponse, backendMeta.URL, originalLastMessage)
+		h.logRequest(startTime, requestedModel, target, clientWantsStream, originalMessages, "", http.StatusInternalServerError, err.Error(), string(frontendReqJSON), "", backendMeta.RawRequest, backendMeta.RawResponse, backendMeta.URL, originalLastMessage)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -115,6 +127,8 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	encoder := json.NewEncoder(w)
 
 	for resp := range respChan {
+		// Echo the name the client asked for, not the upstream one.
+		resp.Model = requestedModel
 		fullResponse.WriteString(resp.Message.Content)
 
 		// Always store responses for database logging
@@ -207,11 +221,11 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Log the request/response (use original messages, not injected version)
-	h.logRequest(startTime, req.Model, clientWantsStream, originalMessages, fullResponse.String(), http.StatusOK, "", string(frontendReqJSON), frontendRespBuilder.String(), backendMeta.RawRequest, backendMeta.RawResponse, backendMeta.URL, originalLastMessage)
+	h.logRequest(startTime, requestedModel, target, clientWantsStream, originalMessages, fullResponse.String(), http.StatusOK, "", string(frontendReqJSON), frontendRespBuilder.String(), backendMeta.RawRequest, backendMeta.RawResponse, backendMeta.URL, originalLastMessage)
 }
 
 // logRequest logs the request and response to the database
-func (h *ChatHandler) logRequest(startTime time.Time, model string, stream bool, originalMessages []models.Message, response string, statusCode int, errMsg string, frontendReq string, frontendResp string, backendReq string, backendResp string, backendURL string, originalLastMessage string) {
+func (h *ChatHandler) logRequest(startTime time.Time, model string, target backend.Target, stream bool, originalMessages []models.Message, response string, statusCode int, errMsg string, frontendReq string, frontendResp string, backendReq string, backendResp string, backendURL string, originalLastMessage string) {
 	latency := time.Since(startTime).Milliseconds()
 
 	// Extract prompt from original messages (before injection). Prefer the raw
@@ -243,7 +257,7 @@ func (h *ChatHandler) logRequest(startTime time.Time, model string, stream bool,
 		StatusCode:       statusCode,
 		LatencyMs:        latency,
 		Stream:           stream,
-		BackendType:      primaryBackendType(h.config),
+		BackendType:      target.BackendType,
 		Error:            errMsg,
 		FrontendURL:      fmt.Sprintf("http://%s:%d/api/chat", h.config.Server.Host, h.config.Server.Port),
 		BackendURL:       backendURL,
@@ -269,7 +283,6 @@ func (h *ChatHandler) logInvalidRequest(startTime time.Time, frontendReq string,
 		Method:          "POST",
 		StatusCode:      http.StatusBadRequest,
 		LatencyMs:       time.Since(startTime).Milliseconds(),
-		BackendType:     primaryBackendType(h.config),
 		Error:           errMsg,
 		FrontendURL:     fmt.Sprintf("http://%s:%d/api/chat", h.config.Server.Host, h.config.Server.Port),
 		FrontendRequest: frontendReq,

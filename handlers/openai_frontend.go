@@ -17,17 +17,17 @@ import (
 
 // OpenAIChatCompletionsHandler handles OpenAI-compatible /v1/chat/completions requests.
 type OpenAIChatCompletionsHandler struct {
-	backend backend.Backend
-	db      *database.DB
-	config  *config.Config
+	router ModelRouter
+	db     *database.DB
+	config *config.Config
 }
 
 // NewOpenAIChatCompletionsHandler creates a new OpenAI-compatible chat handler.
-func NewOpenAIChatCompletionsHandler(backend backend.Backend, db *database.DB, config *config.Config) *OpenAIChatCompletionsHandler {
+func NewOpenAIChatCompletionsHandler(router ModelRouter, db *database.DB, config *config.Config) *OpenAIChatCompletionsHandler {
 	return &OpenAIChatCompletionsHandler{
-		backend: backend,
-		db:      db,
-		config:  config,
+		router: router,
+		db:     db,
+		config: config,
 	}
 }
 
@@ -70,13 +70,23 @@ func (h *OpenAIChatCompletionsHandler) ServeHTTP(w http.ResponseWriter, r *http.
 		}
 	}
 
-	settings := requestSettings(h.config, req.Model)
+	target, err := h.router.Resolve(r.Context(), req.Model)
+	if err != nil {
+		log.Printf("OpenAI chat request: %v", err)
+		status := routeErrorStatus(err)
+		h.logRequest(startTime, req.Model, target, req.Stream, cloneMessages(req.Messages), "", status, err.Error(), string(bodyBytes), "", "", "", "", lastMessageContent(req.Messages))
+		writeOpenAIError(w, status, err.Error())
+		return
+	}
+	logRoute(h.config.Server.Verbose, req.Model, target)
+
+	settings := targetSettings(h.config, target)
 	applyOpenAIChatRequestSanitization(&req, rawReq, settings, h.config.Server.Verbose)
 	clientWantsStream := req.Stream
 	req.Stream = resolveStream(clientWantsStream, settings)
 
 	chatReq := models.ChatRequest{
-		Model:     req.Model,
+		Model:     target.Model,
 		Messages:  req.Messages,
 		Stream:    req.Stream,
 		Tools:     req.Tools,
@@ -106,27 +116,27 @@ func (h *OpenAIChatCompletionsHandler) ServeHTTP(w http.ResponseWriter, r *http.
 		log.Printf("===========================")
 	}
 
-	respChan, backendMeta, err := h.backend.Chat(r.Context(), chatReq)
+	respChan, backendMeta, err := target.Backend.Chat(r.Context(), chatReq)
 	if err != nil {
 		log.Printf("Backend error: %v", err)
-		h.logRequest(startTime, chatReq.Model, clientWantsStream, originalMessages, "", http.StatusInternalServerError, err.Error(), string(bodyBytes), "", backendMeta.RawRequest, backendMeta.RawResponse, backendMeta.URL, originalLastMessage)
+		h.logRequest(startTime, req.Model, target, clientWantsStream, originalMessages, "", http.StatusInternalServerError, err.Error(), string(bodyBytes), "", backendMeta.RawRequest, backendMeta.RawResponse, backendMeta.URL, originalLastMessage)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
 	if clientWantsStream {
-		h.streamResponse(w, req.Model, respChan, startTime, chatReq, string(bodyBytes), backendMeta, originalMessages, originalLastMessage)
+		h.streamResponse(w, req.Model, target, respChan, startTime, chatReq, string(bodyBytes), backendMeta, originalMessages, originalLastMessage)
 		return
 	}
 
-	h.writeResponse(w, req.Model, respChan, startTime, chatReq, string(bodyBytes), backendMeta, originalMessages, originalLastMessage)
+	h.writeResponse(w, req.Model, target, respChan, startTime, chatReq, string(bodyBytes), backendMeta, originalMessages, originalLastMessage)
 }
 
 // streamResponse writes the response to the client as an SSE stream. It is
 // driven entirely by what arrives on respChan, so it works whether or not
 // the backend call itself streamed (stream_override can force the backend
 // call to be non-streaming while the client still gets a stream).
-func (h *OpenAIChatCompletionsHandler) streamResponse(w http.ResponseWriter, model string, respChan <-chan models.ChatResponse, startTime time.Time, req models.ChatRequest, frontendReq string, backendMeta *backend.BackendMetadata, originalMessages []models.Message, originalLastMessage string) {
+func (h *OpenAIChatCompletionsHandler) streamResponse(w http.ResponseWriter, model string, target backend.Target, respChan <-chan models.ChatResponse, startTime time.Time, req models.ChatRequest, frontendReq string, backendMeta *backend.BackendMetadata, originalMessages []models.Message, originalLastMessage string) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -229,14 +239,14 @@ func (h *OpenAIChatCompletionsHandler) streamResponse(w http.ResponseWriter, mod
 		log.Printf("=== Raw OpenAI Chat Response ===\n%s\n================================", frontendResp.String())
 	}
 
-	h.logRequest(startTime, req.Model, true, originalMessages, fullResponse, http.StatusOK, "", frontendReq, strings.TrimRight(frontendResp.String(), "\n"), backendMeta.RawRequest, backendMeta.RawResponse, backendMeta.URL, originalLastMessage)
+	h.logRequest(startTime, model, target, true, originalMessages, fullResponse, http.StatusOK, "", frontendReq, strings.TrimRight(frontendResp.String(), "\n"), backendMeta.RawRequest, backendMeta.RawResponse, backendMeta.URL, originalLastMessage)
 }
 
 // writeResponse aggregates whatever arrives on respChan into a single JSON
 // response. It works whether or not the backend call itself streamed
 // (stream_override can force the backend call to stream while the client
 // still gets one combined response).
-func (h *OpenAIChatCompletionsHandler) writeResponse(w http.ResponseWriter, model string, respChan <-chan models.ChatResponse, startTime time.Time, req models.ChatRequest, frontendReq string, backendMeta *backend.BackendMetadata, originalMessages []models.Message, originalLastMessage string) {
+func (h *OpenAIChatCompletionsHandler) writeResponse(w http.ResponseWriter, model string, target backend.Target, respChan <-chan models.ChatResponse, startTime time.Time, req models.ChatRequest, frontendReq string, backendMeta *backend.BackendMetadata, originalMessages []models.Message, originalLastMessage string) {
 	var fullResponse string
 	var fullThinking strings.Builder
 	var toolCalls []interface{}
@@ -292,7 +302,7 @@ func (h *OpenAIChatCompletionsHandler) writeResponse(w http.ResponseWriter, mode
 		log.Printf("=== Raw OpenAI Chat Response ===\n%s\n================================", frontendResp.String())
 	}
 
-	h.logRequest(startTime, req.Model, false, originalMessages, fullResponse, http.StatusOK, "", frontendReq, strings.TrimRight(frontendResp.String(), "\n"), backendMeta.RawRequest, backendMeta.RawResponse, backendMeta.URL, originalLastMessage)
+	h.logRequest(startTime, model, target, false, originalMessages, fullResponse, http.StatusOK, "", frontendReq, strings.TrimRight(frontendResp.String(), "\n"), backendMeta.RawRequest, backendMeta.RawResponse, backendMeta.URL, originalLastMessage)
 }
 
 func writeSSE(w io.Writer, capture *strings.Builder, data string) {
@@ -412,7 +422,7 @@ func normalizeOpenAIToolCalls(toolCalls []interface{}, includeIndex bool) []inte
 	return normalized
 }
 
-func (h *OpenAIChatCompletionsHandler) logRequest(startTime time.Time, model string, stream bool, originalMessages []models.Message, response string, statusCode int, errMsg string, frontendReq string, frontendResp string, backendReq string, backendResp string, backendURL string, originalLastMessage string) {
+func (h *OpenAIChatCompletionsHandler) logRequest(startTime time.Time, model string, target backend.Target, stream bool, originalMessages []models.Message, response string, statusCode int, errMsg string, frontendReq string, frontendResp string, backendReq string, backendResp string, backendURL string, originalLastMessage string) {
 	var prompt strings.Builder
 	for _, msg := range originalMessages {
 		prompt.WriteString(msg.Role)
@@ -439,7 +449,7 @@ func (h *OpenAIChatCompletionsHandler) logRequest(startTime time.Time, model str
 		StatusCode:  statusCode,
 		LatencyMs:   time.Since(startTime).Milliseconds(),
 		Stream:      stream,
-		BackendType: primaryBackendType(h.config),
+		BackendType: target.BackendType,
 		Error:       errMsg,
 		FrontendURL: fmt.Sprintf("http://%s:%d/v1/chat/completions",
 			h.config.Server.Host,
@@ -463,13 +473,12 @@ func (h *OpenAIChatCompletionsHandler) logRequest(startTime time.Time, model str
 // the request log instead of vanishing silently.
 func (h *OpenAIChatCompletionsHandler) logInvalidRequest(startTime time.Time, frontendReq string, errMsg string) {
 	entry := database.LogEntry{
-		Timestamp:   startTime,
-		Endpoint:    "/v1/chat/completions",
-		Method:      "POST",
-		StatusCode:  http.StatusBadRequest,
-		LatencyMs:   time.Since(startTime).Milliseconds(),
-		BackendType: primaryBackendType(h.config),
-		Error:       errMsg,
+		Timestamp:  startTime,
+		Endpoint:   "/v1/chat/completions",
+		Method:     "POST",
+		StatusCode: http.StatusBadRequest,
+		LatencyMs:  time.Since(startTime).Milliseconds(),
+		Error:      errMsg,
 		FrontendURL: fmt.Sprintf("http://%s:%d/v1/chat/completions",
 			h.config.Server.Host,
 			h.config.Server.Port,
@@ -484,11 +493,11 @@ func (h *OpenAIChatCompletionsHandler) logInvalidRequest(startTime time.Time, fr
 
 // OpenAIModelsHandler handles OpenAI-compatible /v1/models requests.
 type OpenAIModelsHandler struct {
-	backend backend.Backend
+	backend ModelSource
 }
 
 // NewOpenAIModelsHandler creates a new OpenAI-compatible models handler.
-func NewOpenAIModelsHandler(backend backend.Backend) *OpenAIModelsHandler {
+func NewOpenAIModelsHandler(backend ModelSource) *OpenAIModelsHandler {
 	return &OpenAIModelsHandler{backend: backend}
 }
 

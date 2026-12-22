@@ -245,7 +245,7 @@ func TestStreamOverrideStripsStreamOptionsWhenForcedOff(t *testing.T) {
 	spy, db, cfg := newStreamOverrideTest(t)
 	testSettings(cfg).StreamOverride = "never"
 
-	handler := NewOpenAIChatCompletionsHandler(spy, db, cfg)
+	handler := NewOpenAIChatCompletionsHandler(routeTo(spy), db, cfg)
 	body := `{
 		"model":"test-model",
 		"messages":[{"role":"user","content":"hello"}],
@@ -297,7 +297,7 @@ func serveStreamOverrideRequest(t *testing.T, endpoint string, spy *streamOverri
 
 	switch endpoint {
 	case "openai_chat":
-		handler = NewOpenAIChatCompletionsHandler(spy, db, cfg)
+		handler = NewOpenAIChatCompletionsHandler(routeTo(spy), db, cfg)
 		path = "/v1/chat/completions"
 		body = marshalStreamOverrideBody(t, models.OpenAIChatRequest{
 			Model:    "test-model",
@@ -305,7 +305,7 @@ func serveStreamOverrideRequest(t *testing.T, endpoint string, spy *streamOverri
 			Stream:   requestedStream,
 		})
 	case "ollama_chat":
-		handler = NewChatHandler(spy, db, cfg)
+		handler = NewChatHandler(routeTo(spy), db, cfg)
 		path = "/api/chat"
 		body = marshalStreamOverrideBody(t, models.ChatRequest{
 			Model:    "test-model",
@@ -313,7 +313,7 @@ func serveStreamOverrideRequest(t *testing.T, endpoint string, spy *streamOverri
 			Stream:   requestedStream,
 		})
 	case "ollama_generate":
-		handler = NewGenerateHandler(spy, db, cfg)
+		handler = NewGenerateHandler(routeTo(spy), db, cfg)
 		path = "/api/generate"
 		body = marshalStreamOverrideBody(t, models.GenerateRequest{
 			Model:  "test-model",

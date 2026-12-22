@@ -9,7 +9,7 @@ The main motivation for creating this was to get the Home Assistant Ollama integ
 - **Ollama-Compatible API** - Presents an Ollama API interface, compatible with Home Assistant and other Ollama clients
 - **Basic OpenAI-Compatible API** - Provides `/v1/chat/completions` and `/v1/models` frontend endpoints for simple OpenAI-style clients
 - **Reasoning Passthrough** - Backend reasoning (`reasoning`/`reasoning_content` from OpenAI-compatible servers such as vLLM, or Ollama `thinking`) is returned as `thinking` on Ollama endpoints and as `reasoning_content` on `/v1/chat/completions`
-- **Multiple Backend Support** - Connect to OpenAI-compatible APIs (e.g., llama.cpp) or Ollama instances
+- **Multiple Backends and Aliases** - Route to any number of OpenAI-compatible (vLLM, llama.cpp, …) or Ollama servers, by real model name or by stable aliases like `house`
 - **Streaming Support** - Full support for streaming responses with minimal latency
 - **Request/Response Logging** - All interactions logged to SQLite with timestamps, latency, and error tracking
 - **Web UI** - Built-in interface for viewing logs, request/response details, and configuration
@@ -194,7 +194,21 @@ mode = "last"
 ollama_thinking = "off"
 ```
 
-> **Work in progress:** multi-backend routing is being built. The config format above is final, but for now every request goes to the **first** backend listed, and aliases are accepted but not yet routed. See `TODO.md`.
+### How Routing Works
+
+Every request names a model. The proxy decides where it goes like this:
+
+1. **Alias:** if the name is in `[aliases]`, the request goes to that alias's backend, with the alias's model name sent upstream. Aliases take priority over real model names.
+2. **Real model name:** otherwise the proxy looks for a backend currently serving that exact name, checking backends in config order, and the first match wins.
+3. **Anything else** gets a `404` (`{"error": "..."}` on Ollama endpoints, an OpenAI-style `model_not_found` error on `/v1/chat/completions`). There is no fallback to some other model.
+
+Responses always carry the model name the client asked for. The request log records the requested name, the backend type and the backend URL.
+
+The proxy learns which models each backend serves by asking it (`/v1/models` or `/api/tags`), so starting or stopping models on a server needs no proxy restart. The lists are cached for 10 seconds and refreshed in the background, and refetched straight away when a request names a model that isn't in them. A backend that can't be reached simply contributes no models: connecting gives up after 5 seconds, separately from the backend's `timeout`.
+
+`/v1/models` and `/api/tags` list the aliases first (only those whose target model is currently being served), then every model currently served by any backend.
+
+Per-model settings are looked up for the backend and upstream model a request was routed to, so settings for `qwen4:8b` apply whether a client asks for `qwen4:8b` or for an alias pointing at it.
 
 ### Configuration Options
 
@@ -345,6 +359,13 @@ To migrate by hand:
 | `chat_text_injection.text` / `.mode` | `[...models."<model>".chat_text_injection]` `text` / `mode` (`enabled` is gone: set `text` to enable) |
 
 4. `[server]` and `[database]` are unchanged.
+
+**Model names now matter.** Previously the proxy forwarded whatever model name the client sent, and some backends (such as llama.cpp's server) ignore it. Now a name must be an alias or a model the backend actually reports, or the request gets a `404`. If your clients send a name your backend doesn't report, add an alias with that name:
+
+```toml
+[aliases]
+"what-my-client-sends" = { backend = "main", model = "the-name-the-backend-reports" }
+```
 
 ## Usage
 
@@ -552,6 +573,7 @@ llm_proxy/
 ├── backend/
 │   ├── backend.go          # Backend interface
 │   ├── openai.go           # OpenAI backend implementation
+│   ├── router.go           # Alias and model-name routing across backends
 │   ├── gemma4_fix.go       # Optional Gemma 4/vLLM stream mitigation
 │   └── ollama.go           # Ollama backend implementation
 ├── handlers/

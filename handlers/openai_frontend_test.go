@@ -190,7 +190,7 @@ func TestOpenAIChatCompletionsHandlerPreservesMultimodalContentInBackendRequest(
 
 	cfg := newTestConfig("openai")
 	backend := &recordingChatBackend{}
-	handler := NewOpenAIChatCompletionsHandler(backend, db, cfg)
+	handler := NewOpenAIChatCompletionsHandler(routeTo(backend), db, cfg)
 
 	body := `{"model":"gemma4-31b","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,abc"}}]}],"stream":true}`
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
@@ -236,7 +236,7 @@ func TestOpenAIChatCompletionsHandler(t *testing.T) {
 	defer db.Close()
 
 	cfg := newTestConfig("ollama")
-	handler := NewOpenAIChatCompletionsHandler(fakeChatBackend{}, db, cfg)
+	handler := NewOpenAIChatCompletionsHandler(routeTo(fakeChatBackend{}), db, cfg)
 
 	body := `{"model":"test-model","messages":[{"role":"user","content":"hello"}]}`
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
@@ -276,7 +276,7 @@ func TestOpenAIChatCompletionsHandlerPreservesNonStreamingToolCalls(t *testing.T
 	defer db.Close()
 
 	cfg := &config.Config{}
-	handler := NewOpenAIChatCompletionsHandler(toolCallChatBackend{}, db, cfg)
+	handler := NewOpenAIChatCompletionsHandler(routeTo(toolCallChatBackend{}), db, cfg)
 
 	body := `{"model":"test-model","messages":[{"role":"user","content":"check memory"}]}`
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
@@ -309,7 +309,7 @@ func TestOpenAIChatCompletionsHandlerPreservesStreamingToolCalls(t *testing.T) {
 	defer db.Close()
 
 	cfg := &config.Config{}
-	handler := NewOpenAIChatCompletionsHandler(toolCallChatBackend{stream: true}, db, cfg)
+	handler := NewOpenAIChatCompletionsHandler(routeTo(toolCallChatBackend{stream: true}), db, cfg)
 
 	body := `{"model":"test-model","stream":true,"messages":[{"role":"user","content":"check memory"}]}`
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
@@ -350,7 +350,7 @@ func TestOpenAIChatCompletionsHandlerStreamingOmitsEmptyUsage(t *testing.T) {
 	defer db.Close()
 
 	cfg := &config.Config{}
-	handler := NewOpenAIChatCompletionsHandler(fakeChatBackend{}, db, cfg)
+	handler := NewOpenAIChatCompletionsHandler(routeTo(fakeChatBackend{}), db, cfg)
 
 	body := `{"model":"test-model","stream":true,"messages":[{"role":"user","content":"hello"}]}`
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
@@ -375,7 +375,7 @@ func TestOpenAIChatCompletionsHandlerStreamingIncludesUsageWhenPresent(t *testin
 	defer db.Close()
 
 	cfg := &config.Config{}
-	handler := NewOpenAIChatCompletionsHandler(usageChatBackend{}, db, cfg)
+	handler := NewOpenAIChatCompletionsHandler(routeTo(usageChatBackend{}), db, cfg)
 
 	body := `{"model":"test-model","stream":true,"messages":[{"role":"user","content":"hello"}],"stream_options":{"include_usage":true}}`
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
@@ -434,7 +434,7 @@ func TestOpenAIChatCompletionsHandlerPreservesMaxTokens(t *testing.T) {
 
 	cfg := &config.Config{}
 	backend := &recordingChatBackend{}
-	handler := NewOpenAIChatCompletionsHandler(backend, db, cfg)
+	handler := NewOpenAIChatCompletionsHandler(routeTo(backend), db, cfg)
 
 	body := `{"model":"test-model","messages":[{"role":"user","content":"hello"}],"max_tokens":4}`
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
@@ -468,7 +468,7 @@ func TestOpenAIChatCompletionsHandlerCarriesRawOpenAIFields(t *testing.T) {
 	testSettings(cfg).ToolBlacklist = []string{"terminal"}
 	testSettings(cfg).MaxTokensPolicy = "drop"
 	backend := &recordingChatBackend{}
-	handler := NewOpenAIChatCompletionsHandler(backend, db, cfg)
+	handler := NewOpenAIChatCompletionsHandler(routeTo(backend), db, cfg)
 
 	body := `{
 		"model":"test-model",
@@ -570,7 +570,7 @@ func TestOpenAIChatCompletionsHandlerReturnsReasoning(t *testing.T) {
 			}
 			defer db.Close()
 
-			handler := NewOpenAIChatCompletionsHandler(reasoningChatBackend{}, db, &config.Config{})
+			handler := NewOpenAIChatCompletionsHandler(routeTo(reasoningChatBackend{}), db, &config.Config{})
 			body := `{"model":"test-model","messages":[{"role":"user","content":"sum"}],"stream":` + map[bool]string{true: "true", false: "false"}[stream] + `}`
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body)))

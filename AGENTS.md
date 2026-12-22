@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-`llm_proxy` is a Go proxy server that exposes Ollama-compatible endpoints and forwards requests to named backends, each either OpenAI-compatible or Ollama. Multi-backend routing and aliases are being built (see `TODO.md`); until the router lands, every request goes to the first backend in the config. It also exposes basic OpenAI-compatible frontend endpoints for simple clients.
+`llm_proxy` is a Go proxy server that exposes Ollama-compatible endpoints and forwards requests to named backends, each either OpenAI-compatible or Ollama. `backend.Router` picks the backend per request: aliases first, then the first backend (in config order) currently serving the exact model name, otherwise a 404. It also exposes basic OpenAI-compatible frontend endpoints for simple clients.
 
 The server logs requests and responses to SQLite and serves a small web UI for browsing logs. The repository also includes a dependency-free terminal chat client in `cmd/chatclient`.
 
@@ -39,7 +39,7 @@ GOCACHE=/tmp/llm_proxy_go_build CGO_ENABLED=0 go test ./...
 
 - `main.go` wires config, database, backend selection, HTTP routes, middleware, and shutdown.
 - `config/` loads and validates `config.toml`. `config/legacy.go` is the only code that knows the old single-backend format: it detects it and builds the migration hint shown at startup.
-- `backend/` contains the backend interface and the OpenAI/Ollama backend implementations.
+- `backend/` contains the backend interface, the OpenAI/Ollama backend implementations, and `router.go`, which resolves model names to backends and merges model lists (cached for 10s, refreshed in the background).
 - `handlers/` contains the Ollama frontend handlers, OpenAI frontend handlers, web UI handlers, templates, and static assets.
 - `handlers/chat_features.go`, `request_sanitization.go`, and `stream_override.go` contain shared request-mutation behavior used across frontend endpoints. They take a `config.ModelSettings`, looked up per request by `handlers/model_settings.go`.
 - `backend/gemma4_fix.go` contains the optional, self-contained Gemma 4/vLLM streaming-corruption mitigation.
@@ -58,6 +58,15 @@ GOCACHE=/tmp/llm_proxy_go_build CGO_ENABLED=0 go test ./...
   - `handlers/openai_frontend.go`: `clientWantsStream` picks `streamResponse` (SSE) vs `writeResponse` (single JSON); both already aggregate/forward whatever the channel yields, so they work no matter how many chunks the backend actually produced.
   - `handlers/chat.go` / `handlers/generate.go`: the response-writing loop always builds a `combined` aggregate alongside writing, then only flushes per-chunk if `clientWantsStream`; if not, it sends the aggregate once at the end. This reshapes N backend chunks into 1 client response, or 1 backend chunk into a valid 1-chunk client stream, as needed.
 - When adding new stream-related behavior, never let `stream_override` change `clientWantsStream` — only the value passed to the backend call.
+
+## Routing
+
+- Chat/generate handlers take a `ModelRouter` (implemented by `*backend.Router`) and call `Resolve` before touching the request. The returned `backend.Target` gives the backend to call, its name and type, and the upstream model.
+- Settings are looked up with `targetSettings(cfg, target)`, i.e. by the *resolved* backend and upstream model, never by the name the client sent (which may be an alias).
+- Handlers set the outbound model to `target.Model`, but responses and the `model` log column always use the name the client asked for. `/api/chat` and `/api/generate` overwrite `resp.Model` per chunk; the OpenAI handler already writes the requested name.
+- Resolve failures return 404 in the endpoint's own error format (`writeOllamaError` / `writeOpenAIError`) and are logged to SQLite.
+- Model list/show handlers take a `ModelSource`, which both `*backend.Router` and any `backend.Backend` satisfy.
+- In handler tests, wrap a spy backend with `routeTo(spy)` (`handlers/testconfig_test.go`). For end-to-end routing tests with a real `backend.Router`, see `handlers/routing_test.go`.
 
 ## Adding a Config Option
 
@@ -102,6 +111,8 @@ Server-wide options (`[server]`, `[database]`) follow the same steps on their ow
   - `handlers/request_sanitization_test.go` and `handlers/stream_override_test.go` for the spy-backend, cross-endpoint parity test pattern used for request-mutation features.
   - `handlers/chat_features_test.go` and `handlers/ollama_thinking_override_test.go` for shared chat mutations and Ollama thinking behavior.
   - `handlers/model_settings_test.go` for per-model settings only applying to their own model.
+  - `backend/router_test.go` for alias/real-name resolution, ordering, caching and model list merging.
+  - `handlers/routing_test.go` for routing across all three endpoints, alias echo and 404s.
   - `config/config_test.go` for config loading, validation and legacy-format detection.
   - `backend/gemma4_fix_test.go` for the optional Gemma 4 stream mitigation.
   - `handlers/logs_api_test.go` and `handlers/web_test.go` for JSON and HTML log routes.

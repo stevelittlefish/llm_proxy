@@ -17,17 +17,17 @@ import (
 
 // GenerateHandler handles /api/generate requests
 type GenerateHandler struct {
-	backend backend.Backend
-	db      *database.DB
-	config  *config.Config
+	router ModelRouter
+	db     *database.DB
+	config *config.Config
 }
 
 // NewGenerateHandler creates a new generate handler
-func NewGenerateHandler(backend backend.Backend, db *database.DB, config *config.Config) *GenerateHandler {
+func NewGenerateHandler(router ModelRouter, db *database.DB, config *config.Config) *GenerateHandler {
 	return &GenerateHandler{
-		backend: backend,
-		db:      db,
-		config:  config,
+		router: router,
+		db:     db,
+		config: config,
 	}
 }
 
@@ -66,7 +66,19 @@ func (h *GenerateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	settings := requestSettings(h.config, req.Model)
+	requestedModel := req.Model
+	target, err := h.router.Resolve(r.Context(), requestedModel)
+	if err != nil {
+		log.Printf("Generate request: %v", err)
+		status := routeErrorStatus(err)
+		h.logRequest(startTime, requestedModel, target, req, req.Stream, "", status, err.Error(), string(bodyBytes), "", "", "", "")
+		writeOllamaError(w, status, err.Error())
+		return
+	}
+	logRoute(h.config.Server.Verbose, requestedModel, target)
+	req.Model = target.Model
+
+	settings := targetSettings(h.config, target)
 	req.Proxy = proxyOptions(settings)
 	applyGenerateRequestSanitization(&req, settings, h.config.Server.Verbose)
 	clientWantsStream := req.Stream
@@ -84,10 +96,10 @@ func (h *GenerateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	frontendReqJSON := bodyBytes
 
 	// Call backend
-	respChan, backendMeta, err := h.backend.Generate(r.Context(), req)
+	respChan, backendMeta, err := target.Backend.Generate(r.Context(), req)
 	if err != nil {
 		log.Printf("Backend error: %v", err)
-		h.logRequest(startTime, req, clientWantsStream, "", http.StatusInternalServerError, err.Error(), string(frontendReqJSON), "", backendMeta.RawRequest, backendMeta.RawResponse, backendMeta.URL)
+		h.logRequest(startTime, requestedModel, target, req, clientWantsStream, "", http.StatusInternalServerError, err.Error(), string(frontendReqJSON), "", backendMeta.RawRequest, backendMeta.RawResponse, backendMeta.URL)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -108,6 +120,8 @@ func (h *GenerateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	encoder := json.NewEncoder(w)
 
 	for resp := range respChan {
+		// Echo the name the client asked for, not the upstream one.
+		resp.Model = requestedModel
 		fullResponse.WriteString(resp.Response)
 
 		// Always store responses for database logging
@@ -192,11 +206,11 @@ func (h *GenerateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Log the request/response
-	h.logRequest(startTime, req, clientWantsStream, fullResponse.String(), http.StatusOK, "", string(frontendReqJSON), frontendRespBuilder.String(), backendMeta.RawRequest, backendMeta.RawResponse, backendMeta.URL)
+	h.logRequest(startTime, requestedModel, target, req, clientWantsStream, fullResponse.String(), http.StatusOK, "", string(frontendReqJSON), frontendRespBuilder.String(), backendMeta.RawRequest, backendMeta.RawResponse, backendMeta.URL)
 }
 
 // logRequest logs the request and response to the database
-func (h *GenerateHandler) logRequest(startTime time.Time, req models.GenerateRequest, stream bool, response string, statusCode int, errMsg string, frontendReq string, frontendResp string, backendReq string, backendResp string, backendURL string) {
+func (h *GenerateHandler) logRequest(startTime time.Time, model string, target backend.Target, req models.GenerateRequest, stream bool, response string, statusCode int, errMsg string, frontendReq string, frontendResp string, backendReq string, backendResp string, backendURL string) {
 	latency := time.Since(startTime).Milliseconds()
 
 	// For generate endpoint, the prompt is the last message
@@ -209,13 +223,13 @@ func (h *GenerateHandler) logRequest(startTime time.Time, req models.GenerateReq
 		Timestamp:        startTime,
 		Endpoint:         "/api/generate",
 		Method:           "POST",
-		Model:            req.Model,
+		Model:            model,
 		Prompt:           req.Prompt,
 		Response:         response,
 		StatusCode:       statusCode,
 		LatencyMs:        latency,
 		Stream:           stream,
-		BackendType:      primaryBackendType(h.config),
+		BackendType:      target.BackendType,
 		Error:            errMsg,
 		FrontendURL:      fmt.Sprintf("http://%s:%d/api/generate", h.config.Server.Host, h.config.Server.Port),
 		BackendURL:       backendURL,
@@ -241,7 +255,6 @@ func (h *GenerateHandler) logInvalidRequest(startTime time.Time, frontendReq str
 		Method:          "POST",
 		StatusCode:      http.StatusBadRequest,
 		LatencyMs:       time.Since(startTime).Milliseconds(),
-		BackendType:     primaryBackendType(h.config),
 		Error:           errMsg,
 		FrontendURL:     fmt.Sprintf("http://%s:%d/api/generate", h.config.Server.Host, h.config.Server.Port),
 		FrontendRequest: frontendReq,

@@ -1,6 +1,11 @@
 package handlers
 
-import "llm_proxy/config"
+import (
+	"context"
+
+	"llm_proxy/backend"
+	"llm_proxy/config"
+)
 
 const testModelName = "test-model"
 
@@ -25,4 +30,19 @@ func newTestConfig(backendType string) *config.Config {
 // testSettings returns the mutable settings for testModelName.
 func testSettings(cfg *config.Config) *config.ModelSettings {
 	return cfg.Backends["test"].Models[testModelName]
+}
+
+// testRouter sends every model name to one backend named "test", as if
+// that backend served everything.
+type testRouter struct {
+	backend backend.Backend
+}
+
+func (r testRouter) Resolve(_ context.Context, model string) (backend.Target, error) {
+	return backend.Target{Backend: r.backend, BackendName: "test", BackendType: "test", Model: model}, nil
+}
+
+// routeTo returns a router that sends every request to b.
+func routeTo(b backend.Backend) ModelRouter {
+	return testRouter{backend: b}
 }

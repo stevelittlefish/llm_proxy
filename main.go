@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sort"
 	"syscall"
 
 	"llm_proxy/backend"
@@ -45,6 +46,15 @@ func startCleanupTask(db *database.DB, maxRequests int, intervalMinutes int, don
 	}
 }
 
+func sortedAliasNames(cfg *config.Config) []string {
+	names := make([]string, 0, len(cfg.Aliases))
+	for name := range cfg.Aliases {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
 func main() {
 	// Parse command line flags
 	configPath := flag.String("config", "config.toml", "Path to configuration file")
@@ -76,34 +86,21 @@ func main() {
 		close(cleanupDone)
 	}
 
-	// Create the backend. Until the multi-backend router lands, every
-	// request goes to the first backend in the config.
-	primaryName := cfg.BackendOrder[0]
-	primary := cfg.Backends[primaryName]
-	log.Printf("Initializing %s backend %q at %s", primary.Type, primaryName, primary.Endpoint)
-	if len(cfg.BackendOrder) > 1 || len(cfg.Aliases) > 0 {
-		log.Printf("WARNING: routing across backends and aliases is not implemented yet; all requests go to backend %q", primaryName)
-	}
-
-	var backendInstance backend.Backend
-	switch primary.Type {
-	case config.BackendTypeOpenAI:
-		backendInstance = backend.NewOpenAIBackend(primary.Endpoint, primary.Timeout)
-	case config.BackendTypeOllama:
-		backendInstance = backend.NewOllamaBackend(primary.Endpoint, primary.Timeout)
-	default:
-		log.Fatalf("Invalid backend type: %s", primary.Type)
+	// Create the backends and the router that picks one per request
+	router, err := backend.NewRouterFromConfig(cfg)
+	if err != nil {
+		log.Fatalf("Failed to set up backends: %v", err)
 	}
 
 	// Set up HTTP handlers
 	mux := http.NewServeMux()
 
-	generateHandler := handlers.NewGenerateHandler(backendInstance, db, cfg)
-	chatHandler := handlers.NewChatHandler(backendInstance, db, cfg)
-	modelsHandler := handlers.NewModelsHandler(backendInstance)
-	showHandler := handlers.NewShowHandler(backendInstance)
-	openAIChatHandler := handlers.NewOpenAIChatCompletionsHandler(backendInstance, db, cfg)
-	openAIModelsHandler := handlers.NewOpenAIModelsHandler(backendInstance)
+	generateHandler := handlers.NewGenerateHandler(router, db, cfg)
+	chatHandler := handlers.NewChatHandler(router, db, cfg)
+	modelsHandler := handlers.NewModelsHandler(router)
+	showHandler := handlers.NewShowHandler(router)
+	openAIChatHandler := handlers.NewOpenAIChatCompletionsHandler(router, db, cfg)
+	openAIModelsHandler := handlers.NewOpenAIModelsHandler(router)
 
 	homeData := handlers.NewHomeData(cfg)
 	webHandler := handlers.NewWebHandler(db, homeData)
@@ -180,6 +177,10 @@ func main() {
 		for _, name := range cfg.BackendOrder {
 			b := cfg.Backends[name]
 			log.Printf("Backend %q: %s (%s)", name, b.Type, b.Endpoint)
+		}
+		for _, name := range sortedAliasNames(cfg) {
+			a := cfg.Aliases[name]
+			log.Printf("Alias %q -> backend %q model %q", name, a.Backend, a.Model)
 		}
 		log.Printf("Database: %s", cfg.Database.Path)
 

@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"strings"
@@ -11,11 +12,11 @@ import (
 
 // ModelsHandler handles /api/tags requests
 type ModelsHandler struct {
-	backend backend.Backend
+	backend ModelSource
 }
 
 // NewModelsHandler creates a new models handler
-func NewModelsHandler(backend backend.Backend) *ModelsHandler {
+func NewModelsHandler(backend ModelSource) *ModelsHandler {
 	return &ModelsHandler{
 		backend: backend,
 	}
@@ -43,11 +44,11 @@ func (h *ModelsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // ShowHandler handles /api/show requests (returns basic model info)
 type ShowHandler struct {
-	backend backend.Backend
+	backend ModelSource
 }
 
 // NewShowHandler creates a new show handler
-func NewShowHandler(backend backend.Backend) *ShowHandler {
+func NewShowHandler(backend ModelSource) *ShowHandler {
 	return &ShowHandler{
 		backend: backend,
 	}
@@ -83,7 +84,8 @@ func (h *ShowHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		log.Printf("Failed to show model: %v", err)
 		status := http.StatusInternalServerError
-		if strings.Contains(err.Error(), "status code: 404") || strings.Contains(err.Error(), "model not found") {
+		var notFound *backend.ModelNotFoundError
+		if errors.As(err, &notFound) || strings.Contains(err.Error(), "status code: 404") || strings.Contains(err.Error(), "model not found") {
 			status = http.StatusNotFound
 		}
 		http.Error(w, err.Error(), status)

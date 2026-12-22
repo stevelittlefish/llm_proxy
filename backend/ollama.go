@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"llm_proxy/models"
 )
@@ -24,9 +23,7 @@ type OllamaBackend struct {
 func NewOllamaBackend(endpoint string, timeout int) *OllamaBackend {
 	return &OllamaBackend{
 		endpoint: endpoint,
-		client: &http.Client{
-			Timeout: time.Duration(timeout) * time.Second,
-		},
+		client:   newHTTPClient(timeout),
 	}
 }
 

@@ -89,7 +89,7 @@ func serveThinkingOverrideRequest(t *testing.T, endpoint string, spy *streamOver
 
 	switch endpoint {
 	case "openai_chat":
-		handler = NewOpenAIChatCompletionsHandler(spy, db, cfg)
+		handler = NewOpenAIChatCompletionsHandler(routeTo(spy), db, cfg)
 		path = "/v1/chat/completions"
 		reqBody := map[string]interface{}{
 			"model":    "test-model",
@@ -100,7 +100,7 @@ func serveThinkingOverrideRequest(t *testing.T, endpoint string, spy *streamOver
 		}
 		body = marshalThinkingOverrideBody(t, reqBody)
 	case "ollama_chat":
-		handler = NewChatHandler(spy, db, cfg)
+		handler = NewChatHandler(routeTo(spy), db, cfg)
 		path = "/api/chat"
 		body = marshalThinkingOverrideBody(t, models.ChatRequest{
 			Model:    "test-model",

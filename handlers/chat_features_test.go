@@ -226,10 +226,10 @@ func serveChatFeatureRequest(t *testing.T, api string, backend *spyChatBackend, 
 	var handler http.Handler
 	path := "/api/chat"
 	if api == "openai" {
-		handler = NewOpenAIChatCompletionsHandler(backend, db, cfg)
+		handler = NewOpenAIChatCompletionsHandler(routeTo(backend), db, cfg)
 		path = "/v1/chat/completions"
 	} else {
-		handler = NewChatHandler(backend, db, cfg)
+		handler = NewChatHandler(routeTo(backend), db, cfg)
 	}
 
 	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))

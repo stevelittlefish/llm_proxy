@@ -26,9 +26,7 @@ type OpenAIBackend struct {
 func NewOpenAIBackend(endpoint string, timeout int) *OpenAIBackend {
 	return &OpenAIBackend{
 		endpoint: endpoint,
-		client: &http.Client{
-			Timeout: time.Duration(timeout) * time.Second,
-		},
+		client:   newHTTPClient(timeout),
 	}
 }
 

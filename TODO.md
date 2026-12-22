@@ -111,29 +111,28 @@ ollama_thinking = "off"              # passthrough | off | on
       alias backend, old-format detection.
 
 ### Routing (`backend/`)
-- [ ] A router that implements `backend.Backend` and owns the named
-      backends, so handlers keep talking to a single `Backend`.
-- [ ] Resolution: alias → (backend, model); otherwise look the real name
+- [x] A router (`backend/router.go`) that owns the named backends.
+      Handlers call `Resolve` and then talk to the returned backend.
+- [x] Resolution: alias → (backend, model); otherwise look the real name
       up in the live model lists (first backend in config order); else
       return a "model not found" error.
-- [ ] Live model list cache: parallel fetch, short connect timeout
+- [x] Live model list cache: parallel fetch, short connect timeout
       (separate from the long generation timeout), TTL of a few seconds,
-      refetch once on a miss.
-- [ ] Rewrite the outbound model to the upstream name; rewrite the
+      refetch once on a miss. Stale lists are served while a background
+      refresh runs, so a switched-off box doesn't stall requests.
+- [x] Rewrite the outbound model to the upstream name; rewrite the
       response chunks back to the name the client asked for.
-- [ ] `ListModels`: live aliases first, then the merged real models.
-- [ ] `ShowModel`: resolve, then delegate to the target backend using
+- [x] `ListModels`: live aliases first, then the merged real models.
+- [x] `ShowModel`: resolve, then delegate to the target backend using
       the upstream name.
 
 ### Per-model settings (`handlers/`, `backend/`)
 - [x] Look up the settings for (backend, model) and apply them instead
       of the global config, across `/v1/chat/completions`, `/api/chat`
       and `/api/generate`.
-- [ ] Use the router's resolved (backend, upstream model) for that
-      lookup. Today `handlers/model_settings.go` assumes the first
-      backend and the requested model name. Handlers need the resolution
-      result before mutating the request, so routing has to be exposed
-      to them, not hidden entirely inside the router.
+- [x] Use the router's resolved (backend, upstream model) for that
+      lookup, so settings follow the upstream model whether it was asked
+      for by name or through an alias.
 - [x] `gemma_4_fix` and `force_prompt_cache` become per-request options
       rather than `OpenAIBackend` constructor arguments.
 - [x] Spy-backend parity tests across the three endpoints showing a
@@ -152,8 +151,10 @@ ollama_thinking = "off"              # passthrough | off | on
 - [x] README: the new configuration section, and a "Migrating from the
       single-backend config" section that the startup error links to.
 - [x] Update `AGENTS.md` and `DOCKER.md` to match.
-- [ ] Once routing works, drop the "work in progress" note in README
+- [x] Once routing works, drop the "work in progress" note in README
       and AGENTS.md, and the startup warning in `main.go`.
+- [x] README: explain how routing works, and that model names must now
+      match what a backend reports (or be an alias).
 
 ## Wishlist (not now)
 
