@@ -34,8 +34,18 @@ timeout = 300
 
 # Aliases: stable names for clients to use. Each points at exactly one
 # backend and model, so swapping models is a one-line change here.
+# Aliases may also use a [aliases.<name>] table to override any per-model
+# setting (including extra_body) for just that alias.
 [aliases]
 # house = { backend = "main", model = "gemma4-31b" }
+
+# [aliases.homeassistant]
+# backend = "main"
+# model = "gemma4-31b"
+# tool_blacklist = ["HassMediaSearchAndPlay"]
+# max_tokens_policy = "drop_above"
+# max_tokens_limit = 8000
+# extra_body = { chat_template_kwargs = { enable_thinking = false } }
 
 # Per-model settings, matched by the exact model name the backend reports.
 # A model without a block gets no tweaks. Every key is optional.
@@ -56,6 +66,10 @@ timeout = 300
 # Force Ollama's think flag (ollama backends only): "passthrough", "off" or
 # "on".
 # ollama_thinking = "passthrough"
+# Extra JSON fields deep-merged into outgoing OpenAI /v1/chat/completions
+# requests after translation, overwriting conflicting client values
+# (openai backends only).
+# extra_body = { chat_template_kwargs = { enable_thinking = false } }
 #
 # Text appended to a chat message. mode can be "first", "last" or "system".
 # [backends.main.models."gemma4-31b".chat_text_injection]

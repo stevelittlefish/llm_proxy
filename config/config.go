@@ -1,7 +1,9 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/BurntSushi/toml"
 )
@@ -64,10 +66,34 @@ type BackendConfig struct {
 	Models map[string]*ModelSettings `toml:"models"`
 }
 
-// AliasConfig points a stable alias name at one backend and model.
+// AliasConfig points a stable alias name at one backend and model, with
+// optional per-alias overrides for any ModelSettings field.
 type AliasConfig struct {
 	Backend string `toml:"backend"`
 	Model   string `toml:"model"`
+	ModelSettingsOverride
+}
+
+// ModelSettingsOverride holds optional per-alias overrides for ModelSettings.
+// Nil fields inherit from the target model's settings; non-nil fields override
+// them (even when set to false, 0, or empty).
+type ModelSettingsOverride struct {
+	Gemma4Fix         *bool                      `toml:"gemma_4_fix"`
+	ForcePromptCache  *bool                      `toml:"force_prompt_cache"`
+	ToolBlacklist     *[]string                  `toml:"tool_blacklist"`
+	StreamOverride    *string                    `toml:"stream_override"`
+	MaxTokensPolicy   *string                    `toml:"max_tokens_policy"`
+	MaxTokensLimit    *int                       `toml:"max_tokens_limit"`
+	OllamaThinking    *string                    `toml:"ollama_thinking"`
+	ChatTextInjection *ChatTextInjectionOverride `toml:"chat_text_injection"`
+	ExtraBody         map[string]any             `toml:"extra_body"`
+}
+
+// ChatTextInjectionOverride holds optional per-alias overrides for
+// chat_text_injection.
+type ChatTextInjectionOverride struct {
+	Text *string `toml:"text"`
+	Mode *string `toml:"mode"`
 }
 
 // ModelSettings holds the request tweaks applied when a request is routed to
@@ -95,6 +121,10 @@ type ModelSettings struct {
 	// ChatTextInjection appends text to a chat message. Disabled when Text
 	// is empty.
 	ChatTextInjection ChatTextInjectionConfig `toml:"chat_text_injection"`
+	// ExtraBody merges arbitrary JSON fields into outgoing OpenAI chat
+	// completion requests (after translation), overwriting conflicting client
+	// values. OpenAI backends only.
+	ExtraBody map[string]any `toml:"extra_body"`
 }
 
 // ChatTextInjectionConfig holds the chat text injection settings
@@ -131,10 +161,111 @@ func (s *ModelSettings) applyDefaults() {
 func (c *Config) ModelSettings(backend, model string) ModelSettings {
 	if b, ok := c.Backends[backend]; ok && b != nil {
 		if s, ok := b.Models[model]; ok && s != nil {
-			return *s
+			out := *s
+			if out.ToolBlacklist != nil {
+				out.ToolBlacklist = slices.Clone(out.ToolBlacklist)
+			}
+			if len(out.ExtraBody) > 0 {
+				out.ExtraBody = cloneMap(out.ExtraBody)
+			} else {
+				out.ExtraBody = nil
+			}
+			return out
 		}
 	}
 	return DefaultModelSettings()
+}
+
+// EffectiveSettings returns the settings for a routed request: the target
+// model's settings (or defaults), overlaid with any per-alias overrides when
+// alias is non-empty.
+func (c *Config) EffectiveSettings(backend, model, alias string) ModelSettings {
+	s := c.ModelSettings(backend, model)
+	if alias == "" {
+		return s
+	}
+	if a, ok := c.Aliases[alias]; ok {
+		a.ModelSettingsOverride.applyTo(&s)
+	}
+	return s
+}
+
+func (o ModelSettingsOverride) applyTo(s *ModelSettings) {
+	if o.Gemma4Fix != nil {
+		s.Gemma4Fix = *o.Gemma4Fix
+	}
+	if o.ForcePromptCache != nil {
+		s.ForcePromptCache = *o.ForcePromptCache
+	}
+	if o.ToolBlacklist != nil {
+		s.ToolBlacklist = slices.Clone(*o.ToolBlacklist)
+	}
+	if o.StreamOverride != nil {
+		s.StreamOverride = *o.StreamOverride
+	}
+	if o.MaxTokensPolicy != nil {
+		s.MaxTokensPolicy = *o.MaxTokensPolicy
+	}
+	if o.MaxTokensLimit != nil {
+		s.MaxTokensLimit = *o.MaxTokensLimit
+	}
+	if o.OllamaThinking != nil {
+		s.OllamaThinking = *o.OllamaThinking
+	}
+	if o.ChatTextInjection != nil {
+		if o.ChatTextInjection.Text != nil {
+			s.ChatTextInjection.Text = *o.ChatTextInjection.Text
+		}
+		if o.ChatTextInjection.Mode != nil {
+			s.ChatTextInjection.Mode = *o.ChatTextInjection.Mode
+		}
+	}
+	if len(o.ExtraBody) > 0 {
+		s.ExtraBody = deepMergeMaps(s.ExtraBody, o.ExtraBody)
+	}
+}
+
+func cloneMap(src map[string]any) map[string]any {
+	if src == nil {
+		return nil
+	}
+	dst := make(map[string]any, len(src))
+	for k, v := range src {
+		dst[k] = cloneValue(v)
+	}
+	return dst
+}
+
+func cloneValue(v any) any {
+	switch tv := v.(type) {
+	case map[string]any:
+		return cloneMap(tv)
+	case []any:
+		out := make([]any, len(tv))
+		for i, item := range tv {
+			out[i] = cloneValue(item)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+func deepMergeMaps(base, override map[string]any) map[string]any {
+	dst := make(map[string]any, len(base)+len(override))
+	for k, v := range base {
+		dst[k] = cloneValue(v)
+	}
+	for k, v := range override {
+		if overrideMap, ok := v.(map[string]any); ok {
+			if baseMap, ok := dst[k].(map[string]any); ok {
+				dst[k] = deepMergeMaps(baseMap, overrideMap)
+				continue
+			}
+		}
+		dst[k] = cloneValue(v)
+	}
+	return dst
 }
 
 // Load reads and parses the configuration file
@@ -150,9 +281,11 @@ func Load(path string) (*Config, error) {
 		return nil, legacyConfigError(path)
 	}
 
-	// Fail on unknown keys
-	if len(metadata.Undecoded()) > 0 {
-		return nil, fmt.Errorf("unknown keys in config file: %v", metadata.Undecoded())
+	// Fail on unknown keys. BurntSushi/toml leaves nested leaf keys inside
+	// map[string]any (extra_body) in Undecoded(), so ignore subkeys under
+	// valid extra_body tables.
+	if unknown := unknownConfigKeys(metadata.Undecoded()); len(unknown) > 0 {
+		return nil, fmt.Errorf("unknown keys in config file: %v", unknown)
 	}
 
 	config.BackendOrder = backendOrder(metadata)
@@ -171,6 +304,27 @@ func Load(path string) (*Config, error) {
 	config.applyDefaults()
 
 	return &config, nil
+}
+
+func unknownConfigKeys(undecoded []toml.Key) []toml.Key {
+	var unknown []toml.Key
+	for _, key := range undecoded {
+		if isExtraBodySubkey(key) {
+			continue
+		}
+		unknown = append(unknown, key)
+	}
+	return unknown
+}
+
+func isExtraBodySubkey(key toml.Key) bool {
+	if len(key) > 3 && key[0] == "aliases" && key[2] == "extra_body" {
+		return true
+	}
+	if len(key) > 5 && key[0] == "backends" && key[2] == "models" && key[4] == "extra_body" {
+		return true
+	}
+	return false
 }
 
 // backendOrder returns backend names in the order they first appear in the
@@ -227,11 +381,15 @@ func (c *Config) validate() error {
 		if target.Backend == "" {
 			return fmt.Errorf("aliases.%s: backend is required", alias)
 		}
-		if _, ok := c.Backends[target.Backend]; !ok {
+		b, ok := c.Backends[target.Backend]
+		if !ok {
 			return fmt.Errorf("aliases.%s: unknown backend %q", alias, target.Backend)
 		}
 		if target.Model == "" {
 			return fmt.Errorf("aliases.%s: model is required", alias)
+		}
+		if err := target.ModelSettingsOverride.validate(b.Type); err != nil {
+			return fmt.Errorf("aliases.%s.%w", alias, err)
 		}
 	}
 
@@ -269,6 +427,57 @@ func (s *ModelSettings) validate(backendType string) error {
 	}
 	if backendType == BackendTypeOpenAI && s.OllamaThinking != "" && s.OllamaThinking != "passthrough" {
 		return fmt.Errorf("ollama_thinking: only supported on ollama backends")
+	}
+	if err := validateExtraBody(s.ExtraBody, backendType); err != nil {
+		return err
+	}
+	return nil
+}
+
+// validate checks one alias's overrides against its target backend's type.
+func (o *ModelSettingsOverride) validate(backendType string) error {
+	if o.StreamOverride != nil && !oneOf(*o.StreamOverride, "passthrough", "always", "never") {
+		return fmt.Errorf("stream_override: invalid value %q (must be 'passthrough', 'always', or 'never')", *o.StreamOverride)
+	}
+	if o.MaxTokensPolicy != nil && !oneOf(*o.MaxTokensPolicy, "preserve", "drop", "drop_above") {
+		return fmt.Errorf("max_tokens_policy: invalid value %q (must be 'preserve', 'drop', or 'drop_above')", *o.MaxTokensPolicy)
+	}
+	if o.MaxTokensLimit != nil && *o.MaxTokensLimit < 0 {
+		return fmt.Errorf("max_tokens_limit: %d (must be 0 or greater)", *o.MaxTokensLimit)
+	}
+	if o.OllamaThinking != nil && !oneOf(*o.OllamaThinking, "passthrough", "off", "on") {
+		return fmt.Errorf("ollama_thinking: invalid value %q (must be 'passthrough', 'off', or 'on')", *o.OllamaThinking)
+	}
+	if o.ChatTextInjection != nil && o.ChatTextInjection.Mode != nil && !oneOf(*o.ChatTextInjection.Mode, "first", "last", "system") {
+		return fmt.Errorf("chat_text_injection.mode: invalid value %q (must be 'first', 'last', or 'system')", *o.ChatTextInjection.Mode)
+	}
+
+	if backendType == BackendTypeOllama {
+		if o.Gemma4Fix != nil {
+			return fmt.Errorf("gemma_4_fix: only supported on openai backends")
+		}
+		if o.ForcePromptCache != nil {
+			return fmt.Errorf("force_prompt_cache: only supported on openai backends")
+		}
+	}
+	if backendType == BackendTypeOpenAI && o.OllamaThinking != nil {
+		return fmt.Errorf("ollama_thinking: only supported on ollama backends")
+	}
+	if err := validateExtraBody(o.ExtraBody, backendType); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateExtraBody(extra map[string]any, backendType string) error {
+	if extra == nil {
+		return nil
+	}
+	if backendType == BackendTypeOllama {
+		return fmt.Errorf("extra_body: only supported on openai backends")
+	}
+	if _, err := json.Marshal(extra); err != nil {
+		return fmt.Errorf("extra_body: invalid JSON value: %w", err)
 	}
 	return nil
 }

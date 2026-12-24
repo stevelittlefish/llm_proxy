@@ -36,6 +36,7 @@ func TestHomeHandlerDisplaysConfigSettings(t *testing.T) {
 						MaxTokensPolicy:   "drop_above",
 						MaxTokensLimit:    4096,
 						ChatTextInjection: config.ChatTextInjectionConfig{Text: "extra instruction", Mode: "system"},
+						ExtraBody:         map[string]any{"top_k": 20},
 					},
 					"plain-model": {StreamOverride: "passthrough", MaxTokensPolicy: "preserve"},
 				},
@@ -45,6 +46,17 @@ func TestHomeHandlerDisplaysConfigSettings(t *testing.T) {
 		BackendOrder: []string{"seaslug", "ollama"},
 		Aliases: map[string]config.AliasConfig{
 			"house": {Backend: "seaslug", Model: "gemma4-31b"},
+			"homeassistant": {
+				Backend: "seaslug",
+				Model:   "gemma4-31b",
+				ModelSettingsOverride: config.ModelSettingsOverride{
+					Gemma4Fix:       boolPtr(false),
+					ToolBlacklist:   &[]string{"HassMediaSearchAndPlay"},
+					MaxTokensPolicy: strPtr("drop_above"),
+					MaxTokensLimit:  intPtr(8000),
+					ExtraBody:       map[string]any{"chat_template_kwargs": map[string]any{"enable_thinking": false}},
+				},
+			},
 		},
 	}
 
@@ -67,11 +79,17 @@ func TestHomeHandlerDisplaysConfigSettings(t *testing.T) {
 		"stream_override: always",
 		"max_tokens_policy: drop_above 4096",
 		"chat_text_injection (system): extra instruction",
+		`extra_body: {&#34;top_k&#34;:20}`,
 		"Model: plain-model",
 		"no tweaks",
 		"Aliases",
 		"house",
 		"gemma4-31b on seaslug",
+		"homeassistant",
+		"gemma_4_fix: false",
+		"tool_blacklist: HassMediaSearchAndPlay",
+		"max_tokens_policy: drop_above 8000",
+		`extra_body: {&#34;chat_template_kwargs&#34;:{&#34;enable_thinking&#34;:false}}`,
 		"Allowed Models",
 		"gemma4:31b, qwen4:8b",
 		"Verbose Logs",
@@ -125,3 +143,7 @@ func TestReasoningFromResponse(t *testing.T) {
 		}
 	}
 }
+
+func boolPtr(v bool) *bool    { return &v }
+func strPtr(v string) *string { return &v }
+func intPtr(v int) *int       { return &v }

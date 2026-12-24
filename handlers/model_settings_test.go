@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"reflect"
 	"testing"
 
 	"llm_proxy/config"
@@ -22,13 +23,22 @@ func TestModelSettingsReachBackendAsProxyOptions(t *testing.T) {
 			backend, db, cfg := newSanitizationTest(t)
 			testSettings(cfg).ForcePromptCache = true
 			testSettings(cfg).Gemma4Fix = true
+			testSettings(cfg).ExtraBody = map[string]any{
+				"chat_template_kwargs": map[string]any{"enable_thinking": false},
+			}
 
 			rec := serveSanitizationRequest(t, endpoint, backend, db, cfg, 10)
 			if rec.Code != 200 {
 				t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
 			}
-			want := models.ProxyOptions{ForcePromptCache: true, Gemma4Fix: true}
-			if got := forwardedProxyOptions(endpoint, backend); got != want {
+			want := models.ProxyOptions{
+				ForcePromptCache: true,
+				Gemma4Fix:        true,
+				ExtraBody: map[string]any{
+					"chat_template_kwargs": map[string]any{"enable_thinking": false},
+				},
+			}
+			if got := forwardedProxyOptions(endpoint, backend); !reflect.DeepEqual(got, want) {
 				t.Fatalf("Proxy = %+v, want %+v", got, want)
 			}
 		})
@@ -53,7 +63,7 @@ func TestModelSettingsDoNotApplyToOtherModels(t *testing.T) {
 				t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
 			}
 			assertNumPredict(t, forwardedOptions(endpoint, backend), 10)
-			if got := forwardedProxyOptions(endpoint, backend); got != (models.ProxyOptions{}) {
+			if got := forwardedProxyOptions(endpoint, backend); !reflect.DeepEqual(got, models.ProxyOptions{}) {
 				t.Fatalf("Proxy = %+v, want none", got)
 			}
 		})

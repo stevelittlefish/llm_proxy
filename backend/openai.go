@@ -443,6 +443,9 @@ func (o *OpenAIBackend) Chat(ctx context.Context, req models.ChatRequest) (<-cha
 }
 
 func (o *OpenAIBackend) buildOpenAIChatRequest(req models.ChatRequest, convertedMessages []models.Message) ([]byte, error) {
+	var data []byte
+	var err error
+
 	if req.OpenAIRaw != nil {
 		raw := cloneRawMessageMap(req.OpenAIRaw)
 		setRawMessage(raw, "model", req.Model)
@@ -471,32 +474,83 @@ func (o *OpenAIBackend) buildOpenAIChatRequest(req models.ChatRequest, converted
 		if req.Proxy.ForcePromptCache {
 			setRawMessage(raw, "cache_prompt", true)
 		}
-		return json.Marshal(raw)
-	}
-
-	// Translate Ollama request to OpenAI chat request
-	openaiReq := models.OpenAIChatRequest{
-		Model:       req.Model,
-		Messages:    convertedMessages,
-		Stream:      req.Stream,
-		Tools:       req.Tools,
-		CachePrompt: req.Proxy.ForcePromptCache,
-	}
-
-	// Map Ollama options to OpenAI parameters
-	if req.Options != nil {
-		if temp, ok := req.Options["temperature"].(float64); ok {
-			openaiReq.Temperature = temp
+		data, err = json.Marshal(raw)
+	} else {
+		// Translate Ollama request to OpenAI chat request
+		openaiReq := models.OpenAIChatRequest{
+			Model:       req.Model,
+			Messages:    convertedMessages,
+			Stream:      req.Stream,
+			Tools:       req.Tools,
+			CachePrompt: req.Proxy.ForcePromptCache,
 		}
-		if maxTokens, ok := req.Options["num_predict"].(float64); ok {
-			openaiReq.MaxTokens = int(maxTokens)
-		}
-		if topP, ok := req.Options["top_p"].(float64); ok {
-			openaiReq.TopP = topP
-		}
-	}
 
-	return json.Marshal(openaiReq)
+		// Map Ollama options to OpenAI parameters
+		if req.Options != nil {
+			if temp, ok := req.Options["temperature"].(float64); ok {
+				openaiReq.Temperature = temp
+			}
+			if maxTokens, ok := req.Options["num_predict"].(float64); ok {
+				openaiReq.MaxTokens = int(maxTokens)
+			}
+			if topP, ok := req.Options["top_p"].(float64); ok {
+				openaiReq.TopP = topP
+			}
+		}
+
+		data, err = json.Marshal(openaiReq)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(req.Proxy.ExtraBody) == 0 {
+		return data, nil
+	}
+	return mergeExtraBodyJSON(data, req.Proxy.ExtraBody)
+}
+
+// mergeExtraBodyJSON deep-merges extra into a marshaled JSON object.
+// Nested JSON objects merge recursively; scalars, arrays, and type mismatches
+// overwrite the existing value so configured overrides always win.
+func mergeExtraBodyJSON(base []byte, extra map[string]any) ([]byte, error) {
+	var dst map[string]json.RawMessage
+	if err := json.Unmarshal(base, &dst); err != nil {
+		return nil, err
+	}
+	if dst == nil {
+		dst = make(map[string]json.RawMessage, len(extra))
+	}
+	if err := mergeExtraBodyMap(dst, extra); err != nil {
+		return nil, err
+	}
+	return json.Marshal(dst)
+}
+
+func mergeExtraBodyMap(dst map[string]json.RawMessage, extra map[string]any) error {
+	for k, v := range extra {
+		if extraSub, ok := v.(map[string]any); ok {
+			if existingRaw, exists := dst[k]; exists {
+				var existingSub map[string]json.RawMessage
+				if err := json.Unmarshal(existingRaw, &existingSub); err == nil && existingSub != nil {
+					if err := mergeExtraBodyMap(existingSub, extraSub); err != nil {
+						return err
+					}
+					merged, err := json.Marshal(existingSub)
+					if err != nil {
+						return err
+					}
+					dst[k] = merged
+					continue
+				}
+			}
+		}
+		encoded, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		dst[k] = encoded
+	}
+	return nil
 }
 
 func cloneRawMessageMap(raw map[string]json.RawMessage) map[string]json.RawMessage {

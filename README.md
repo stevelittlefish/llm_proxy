@@ -20,7 +20,7 @@ The main motivation for creating this was to get the Home Assistant Ollama integ
 - **Request Sanitization** - Drop problematic maximum-token parameters from incoming requests
 - **Docker Support** - Production-ready Docker images with health checks
 - **Minimal Dependencies** - Uses Go plus TOML parsing and a pure-Go SQLite driver; no C compiler is required
-- **Per-Model Settings** - Request tweaks are configured per backend and model
+- **Per-Model & Per-Alias Settings** - Request tweaks can be configured per backend + model and selectively overridden per alias (including arbitrary OpenAI `extra_body` JSON)
 - **Highly Configurable** - Fine-tune logging, timeouts, CORS, database cleanup, and more
 
 ## Quick Start with Docker
@@ -208,7 +208,7 @@ The proxy learns which models each backend serves by asking it (`/v1/models` or 
 
 `/v1/models` and `/api/tags` list the aliases first (only those whose target model is currently being served), then every model currently served by any backend, minus models left out of a backend's `allowed_models`.
 
-Per-model settings are looked up for the backend and upstream model a request was routed to, so settings for `qwen4:8b` apply whether a client asks for `qwen4:8b` or for an alias pointing at it.
+Per-model settings are looked up for the backend and upstream model a request was routed to, so settings for `qwen4:8b` apply whether a client asks for `qwen4:8b` or for an alias pointing at it. If the request arrived via an alias that defines overrides, those alias overrides are layered on top of the model's settings (alias wins).
 
 ### Configuration Options
 
@@ -251,17 +251,29 @@ allowed_models = ["gemma4:31b", "qwen4:8b"]
 Backends are listed in priority order: when several backends serve the same model name, the first one in the file wins.
 
 #### Aliases
-Each entry in `[aliases]` maps a stable name to exactly one backend and model:
+Each entry in `[aliases]` maps a stable name to exactly one backend and model. Simple aliases can use inline tables under `[aliases]`, and aliases that need their own request tweaks can use a `[aliases.<name>]` table:
 
 ```toml
 [aliases]
 house = { backend = "seaslug", model = "gemma4-31b" }
+coding = { backend = "qwen4-trial", model = "qwen4-35b-a3b" }
+
+[aliases.homeassistant]
+backend = "qwen4-trial"
+model = "qwen4-35b-a3b"
+tool_blacklist = ["HassMediaSearchAndPlay"]
+max_tokens_policy = "drop_above"
+max_tokens_limit = 8000
+extra_body = { chat_template_kwargs = { enable_thinking = false } }
 ```
 
 - `backend`: Name of a `[backends.<name>]` section (required)
 - `model`: Model name to request from that backend (required)
+- **Optional overrides**: Any key from [Per-Model Settings](#per-model-settings) (`extra_body`, `tool_blacklist`, `max_tokens_policy`, `max_tokens_limit`, `stream_override`, `gemma_4_fix`, `force_prompt_cache`, `ollama_thinking`, and `[aliases.<name>.chat_text_injection]`) may be set on an alias.
+  - **Precedence**: Alias settings override the target model's settings; omitted keys inherit from the target model. Explicitly setting a falsy or empty value on an alias (such as `gemma_4_fix = false`, `tool_blacklist = []`, or `chat_text_injection = { text = "" }`) overrides an inherited model setting. `tool_blacklist` replaces the model's list, while `extra_body` deep-merges onto any model-level `extra_body` (with alias keys winning on conflict).
+  - **Validation**: Alias overrides are validated at startup against the target backend's `type`, and unknown keys are rejected.
 
-Clients use the alias as their model name, so swapping the model behind it is a one-line config change.
+Clients use the alias as their model name, so swapping the model behind it—or giving one client (like Home Assistant) different reasoning/tool rules on a shared model—is a config-only change.
 
 #### Database
 - `path`: Path to SQLite database file (default: `./data/llm_proxy.db`)
@@ -289,8 +301,9 @@ Request tweaks are configured per backend and model, under `[backends.<backend>.
 | `ollama_thinking` | `"passthrough"` | Ollama backends only; chat endpoints |
 | `chat_text_injection.text` | `""` (disabled) | Chat endpoints |
 | `chat_text_injection.mode` | `"last"` | Chat endpoints |
+| `extra_body` | `{}` (none) | OpenAI backends only; chat endpoints |
 
-Settings that a backend type can't honour (for example `gemma_4_fix` on an Ollama backend) are rejected at startup rather than silently ignored.
+Settings that a backend type can't honour (for example `gemma_4_fix` or `extra_body` on an Ollama backend) are rejected at startup rather than silently ignored. All of these keys can also be overridden per alias under `[aliases.<name>]`.
 
 ##### Tool Blacklist
 - `tool_blacklist`: List of tool names to filter out from chat requests
@@ -338,6 +351,12 @@ Settings that a backend type can't honour (for example `gemma_4_fix` on an Ollam
   - `"on"`: Force `think: true`
 - Applies only to chat endpoints (`/api/chat` and `/v1/chat/completions`), and only allowed on Ollama backends
 - Useful for OpenAI-compatible clients that cannot toggle Ollama thinking through `/v1/chat/completions`
+
+##### Extra Body
+- `extra_body`: Arbitrary nested TOML table merged as JSON into outgoing OpenAI `/v1/chat/completions` payloads after request translation
+- Applies to chat requests arriving on both `/api/chat` (Ollama) and `/v1/chat/completions` (OpenAI), and only allowed on OpenAI backends
+- Performs a recursive JSON-object deep-merge: nested objects merge key-by-key, while conflicting scalars, arrays, or type mismatches are **overwritten** by `extra_body` so proxy/alias settings always take precedence over client-supplied values
+- Useful for backend-specific reasoning toggles such as `extra_body = { chat_template_kwargs = { enable_thinking = false } }` (vLLM / Qwen) or `extra_body = { reasoning_effort = "low" }`
 
 ##### Gemma 4 Fix
 - `gemma_4_fix`: Enable the Gemma 4 streaming-corruption mitigation for this model

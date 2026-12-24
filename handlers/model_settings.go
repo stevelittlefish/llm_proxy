@@ -25,9 +25,10 @@ type ModelSource interface {
 	ShowModel(ctx context.Context, model string) (models.ShowResponse, error)
 }
 
-// targetSettings returns the per-model settings for a routed request.
+// targetSettings returns the effective settings for a routed request
+// (per-model settings overlaid with any per-alias overrides).
 func targetSettings(cfg *config.Config, t backend.Target) config.ModelSettings {
-	return cfg.ModelSettings(t.BackendName, t.Model)
+	return cfg.EffectiveSettings(t.BackendName, t.Model, t.Alias)
 }
 
 // proxyOptions extracts the settings the backend itself has to act on.
@@ -35,6 +36,7 @@ func proxyOptions(s config.ModelSettings) models.ProxyOptions {
 	return models.ProxyOptions{
 		ForcePromptCache: s.ForcePromptCache,
 		Gemma4Fix:        s.Gemma4Fix,
+		ExtraBody:        s.ExtraBody,
 	}
 }
 

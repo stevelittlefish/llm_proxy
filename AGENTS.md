@@ -62,7 +62,7 @@ GOCACHE=/tmp/llm_proxy_go_build CGO_ENABLED=0 go test ./...
 ## Routing
 
 - Chat/generate handlers take a `ModelRouter` (implemented by `*backend.Router`) and call `Resolve` before touching the request. The returned `backend.Target` gives the backend to call, its name and type, and the upstream model.
-- Settings are looked up with `targetSettings(cfg, target)`, i.e. by the *resolved* backend and upstream model, never by the name the client sent (which may be an alias).
+- Settings are looked up with `targetSettings(cfg, target)` (`cfg.EffectiveSettings(t.BackendName, t.Model, t.Alias)`), which starts from the resolved backend + upstream model's `ModelSettings` and overlays any per-alias overrides defined on `cfg.Aliases[t.Alias]`.
 - Handlers set the outbound model to `target.Model`, but responses and the `model` log column always use the name the client asked for. `/api/chat` and `/api/generate` overwrite `resp.Model` per chunk; the OpenAI handler already writes the requested name.
 - Resolve failures return 404 in the endpoint's own error format (`writeOllamaError` / `writeOpenAIError`) and are logged to SQLite.
 - A backend's optional `allowed_models` (`NamedBackend.Allowed`) limits which models are listed and routable by name; aliases bypass it by design. The router keeps the full live lists and filters at lookup/listing time, so alias visibility still works for non-allowed targets.
@@ -72,10 +72,10 @@ GOCACHE=/tmp/llm_proxy_go_build CGO_ENABLED=0 go test ./...
 ## Adding a Config Option
 
 Request tweaks are per backend + model: they live on `config.ModelSettings` (`[backends.<name>.models."<model>"]`), not as global sections. To add one:
-1. Add the field to `ModelSettings` in `config/config.go` with a `toml:"..."` tag.
-2. If it's an enum-like string, validate allowed values in `ModelSettings.validate` and set its default in `ModelSettings.applyDefaults`. If only one backend type can honour it, reject it on the other type in `validate`.
+1. Add the field to `ModelSettings` and `ModelSettingsOverride` (plus `applyTo`) in `config/config.go` with matching `toml:"..."` tags.
+2. If it's an enum-like string, validate allowed values in `ModelSettings.validate` and `ModelSettingsOverride.validate`, and set its default in `ModelSettings.applyDefaults`. If only one backend type can honour it, reject it on the other type in both `validate` methods.
 3. If the backend itself has to act on it (rather than a handler mutating the request), add it to `models.ProxyOptions` and copy it across in `proxyOptions` in `handlers/model_settings.go`.
-4. Mirror it in `config.toml.example` with a comment listing allowed values, show it in `describeSettings` (`handlers/home_data.go`), and add a row to the migration table in `README.md` if it replaces an old global option.
+4. Mirror it in `config.toml.example` with a comment listing allowed values, show it in `describeSettings` and `describeOverrides` (`handlers/home_data.go`), and add a row to the migration table in `README.md` if it replaces an old global option.
 5. Document it in `README.md` under "Per-Model Settings" (`config.toml` itself is gitignored — local/example only).
 6. Add `config_test.go` cases for: explicit value loads, default-when-omitted, and rejection of an invalid value.
 7. If it changes request handling, add a handler-level parity test across the three endpoints (`openai_chat`, `ollama_chat`, `ollama_generate`) using a spy backend — see `handlers/request_sanitization_test.go`, `handlers/stream_override_test.go` or `handlers/model_settings_test.go`. Use `newTestConfig` and `testSettings` from `handlers/testconfig_test.go`.
@@ -93,7 +93,8 @@ Server-wide options (`[server]`, `[database]`) follow the same steps on their ow
 - Preserve the web/API utility routes: `/`, `/models`, `/logs`, `/logs/details`, `/logs/download`, `/api/logs`, `/api/logs/{id}`, and `/health`.
 - OpenAI backend support lives in `backend/openai.go`; OpenAI-compatible frontend support lives in `handlers/openai_frontend.go`.
 - Text injection and tool blacklist behavior apply to both chat frontend endpoints: `/api/chat` and `/v1/chat/completions`.
-- Per-model settings are matched by exact backend + model name; a model without a settings block gets `config.DefaultModelSettings()`.
+- Per-model settings are matched by exact backend + model name; a model without a settings block gets `config.DefaultModelSettings()`. Aliases may override any `ModelSettings` field (via `ModelSettingsOverride` embedded in `AliasConfig`); alias overrides replace scalar/list fields and deep-merge `extra_body` on top of model settings.
+- `extra_body` is OpenAI-backend chat-only (`/v1/chat/completions`, from both `/api/chat` and `/v1/chat/completions`), reaches `OpenAIBackend` via `ChatRequest.Proxy.ExtraBody`, and is deep-merged into the outgoing JSON payload after translation (overwriting conflicting client fields).
 - Request sanitization and stream override behavior must remain consistent across `/api/generate`, `/api/chat`, and `/v1/chat/completions`.
 - The `ollama_thinking` model setting affects chat requests only, is materialized only by the Ollama backend, and is rejected on OpenAI backends.
 - The `gemma_4_fix` model setting affects OpenAI-backend chat processing only and reaches the backend via `ChatRequest.Proxy`; keep the mitigation isolated and update both design documents in `docs/` if its behavior changes.
@@ -114,6 +115,7 @@ Server-wide options (`[server]`, `[database]`) follow the same steps on their ow
   - `handlers/model_settings_test.go` for per-model settings only applying to their own model.
   - `backend/router_test.go` for alias/real-name resolution, ordering, caching and model list merging.
   - `handlers/routing_test.go` for routing across all three endpoints, alias echo and 404s.
+  - `handlers/alias_overrides_test.go` and `backend/openai_extra_body_test.go` for per-alias overrides, `extra_body` deep-merge/precedence, and OpenAI → Ollama reasoning mapping.
   - `config/config_test.go` for config loading, validation and legacy-format detection.
   - `backend/gemma4_fix_test.go` for the optional Gemma 4 stream mitigation.
   - `handlers/logs_api_test.go` and `handlers/web_test.go` for JSON and HTML log routes.

@@ -29,17 +29,8 @@ func collectChat(t *testing.T, b *OpenAIBackend, stream, gemma4Fix bool) (conten
 }
 
 func TestOpenAIBackendChatForwardsReasoning(t *testing.T) {
-	sse := strings.Join([]string{
-		`data: {"choices":[{"delta":{"role":"assistant","reasoning":"Sum S3 "},"finish_reason":null}]}`,
-		`data: {"choices":[{"delta":{"reasoning":"and S5."},"finish_reason":null}]}`,
-		`data: {"choices":[{"delta":{"content":"2103"},"finish_reason":null}]}`,
-		`data: {"choices":[{"delta":{},"finish_reason":"stop"}]}`,
-		`data: [DONE]`,
-		"",
-	}, "\n")
-	nonStream := `{"choices":[{"index":0,"message":{"role":"assistant","content":"2103","reasoning":"Sum S3 and S5."},"finish_reason":"stop"}]}`
-
-	tests := []struct {
+	fields := []string{"reasoning", "reasoning_content"}
+	modes := []struct {
 		name      string
 		stream    bool
 		gemma4Fix bool
@@ -48,23 +39,36 @@ func TestOpenAIBackendChatForwardsReasoning(t *testing.T) {
 		{"streaming", true, false},
 		{"streaming gemma4 fix", true, true},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			b := NewOpenAIBackend("http://backend.test", 10)
-			b.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
-				if tt.stream {
-					return textResponse("text/event-stream", sse), nil
-				}
-				return textResponse("application/json", nonStream), nil
-			})
 
-			content, thinking := collectChat(t, b, tt.stream, tt.gemma4Fix)
-			if content != "2103" {
-				t.Fatalf("content = %q, want 2103", content)
-			}
-			if thinking != "Sum S3 and S5." {
-				t.Fatalf("thinking = %q, want forwarded reasoning", thinking)
-			}
-		})
+	for _, field := range fields {
+		sse := strings.Join([]string{
+			`data: {"choices":[{"delta":{"role":"assistant","` + field + `":"Sum S3 "},"finish_reason":null}]}`,
+			`data: {"choices":[{"delta":{"` + field + `":"and S5."},"finish_reason":null}]}`,
+			`data: {"choices":[{"delta":{"content":"2103"},"finish_reason":null}]}`,
+			`data: {"choices":[{"delta":{},"finish_reason":"stop"}]}`,
+			`data: [DONE]`,
+			"",
+		}, "\n")
+		nonStream := `{"choices":[{"index":0,"message":{"role":"assistant","content":"2103","` + field + `":"Sum S3 and S5."},"finish_reason":"stop"}]}`
+
+		for _, tt := range modes {
+			t.Run(field+"/"+tt.name, func(t *testing.T) {
+				b := NewOpenAIBackend("http://backend.test", 10)
+				b.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					if tt.stream {
+						return textResponse("text/event-stream", sse), nil
+					}
+					return textResponse("application/json", nonStream), nil
+				})
+
+				content, thinking := collectChat(t, b, tt.stream, tt.gemma4Fix)
+				if content != "2103" {
+					t.Fatalf("content = %q, want 2103", content)
+				}
+				if thinking != "Sum S3 and S5." {
+					t.Fatalf("thinking = %q, want forwarded reasoning", thinking)
+				}
+			})
+		}
 	}
 }

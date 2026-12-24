@@ -21,6 +21,8 @@ func TestModelsPage(t *testing.T) {
 		Aliases: []backend.InventoryEntry{
 			{Name: "house", Alias: true, BackendName: "vllm", BackendType: "openai", Model: "qwen4-35b-a3b", Live: true, Allowed: true,
 				Info: models.ModelInfo{ContextLength: 558144}},
+			{Name: "homeassistant", Alias: true, BackendName: "vllm", BackendType: "openai", Model: "qwen4-35b-a3b", Live: true, Allowed: true,
+				Info: models.ModelInfo{ContextLength: 558144}},
 			{Name: "offline", Alias: true, BackendName: "gemma", BackendType: "openai", Model: "gemma4-31b", Allowed: true},
 		},
 		Models: []backend.InventoryEntry{
@@ -36,12 +38,24 @@ func TestModelsPage(t *testing.T) {
 			{Name: "gemma", Type: "openai", Error: "dial tcp: connection refused"},
 		},
 	}
-	cfg := &config.Config{Backends: map[string]*config.BackendConfig{
-		"ollama": {Type: "ollama", Endpoint: "http://ai.lemon.com:11434/"},
-		"vllm": {Type: "openai", Endpoint: "http://qwen4-trial:8000", PublicEndpoint: "http://ai.lemon.com:8012", Models: map[string]*config.ModelSettings{
-			"qwen4-35b-a3b": {ToolBlacklist: []string{"HassMediaSearchAndPlay"}, MaxTokensPolicy: "drop_above", MaxTokensLimit: 8000},
-		}},
-	}}
+	cfg := &config.Config{
+		Backends: map[string]*config.BackendConfig{
+			"ollama": {Type: "ollama", Endpoint: "http://ai.lemon.com:11434/"},
+			"vllm": {Type: "openai", Endpoint: "http://qwen4-trial:8000", PublicEndpoint: "http://ai.lemon.com:8012", Models: map[string]*config.ModelSettings{
+				"qwen4-35b-a3b": {ToolBlacklist: []string{"HassMediaSearchAndPlay"}, MaxTokensPolicy: "drop_above", MaxTokensLimit: 8000},
+			}},
+		},
+		Aliases: map[string]config.AliasConfig{
+			"house": {Backend: "vllm", Model: "qwen4-35b-a3b"},
+			"homeassistant": {
+				Backend: "vllm",
+				Model:   "qwen4-35b-a3b",
+				ModelSettingsOverride: config.ModelSettingsOverride{
+					ExtraBody: map[string]any{"chat_template_kwargs": map[string]any{"enable_thinking": false}},
+				},
+			},
+		},
+	}
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/models", nil)
@@ -53,13 +67,14 @@ func TestModelsPage(t *testing.T) {
 	body := rec.Body.String()
 
 	for _, want := range []string{
-		"2 aliases", "3 listed models", "1 hidden",
-		"house", "→ qwen4-35b-a3b", "558144",
+		"3 aliases", "3 listed models", "1 hidden",
+		"house", "homeassistant", "→ qwen4-35b-a3b", "558144",
 		"Target not running",
 		"gemma4 · 31B · Q4_K_M",
 		"Shadowed by vllm",
 		"Hidden (not in allowed_models)", `data-hidden="1"`,
 		"tool_blacklist: HassMediaSearchAndPlay", "max_tokens_policy: drop_above 8000",
+		`extra_body: {&#34;chat_template_kwargs&#34;:{&#34;enable_thinking&#34;:false}}`,
 		"unreachable", "dial tcp: connection refused", "1 model<", "3 models",
 		// Connection details: proxy URL from the request, direct URL from
 		// public_endpoint when set, else endpoint (trailing slash trimmed).
@@ -136,5 +151,43 @@ Direct to the backend (bypasses the proxy, its logging and settings):
 	}
 	if !strings.Contains(hidden.CopyText, "Not available through the proxy") {
 		t.Errorf("hidden CopyText = %s", hidden.CopyText)
+	}
+}
+
+func TestModelsPageAliasEffectiveSettingsCopyText(t *testing.T) {
+	cfg := &config.Config{
+		Backends: map[string]*config.BackendConfig{
+			"vllm": {Type: "openai", Endpoint: "http://qwen4-trial:8000", Models: map[string]*config.ModelSettings{
+				"qwen4-35b-a3b": {ForcePromptCache: true},
+			}},
+		},
+		Aliases: map[string]config.AliasConfig{
+			"coding": {Backend: "vllm", Model: "qwen4-35b-a3b"},
+			"homeassistant": {
+				Backend: "vllm",
+				Model:   "qwen4-35b-a3b",
+				ModelSettingsOverride: config.ModelSettingsOverride{
+					ToolBlacklist: &[]string{"HassMediaSearchAndPlay"},
+					ExtraBody:     map[string]any{"chat_template_kwargs": map[string]any{"enable_thinking": false}},
+				},
+			},
+		},
+	}
+	inv := backend.Inventory{
+		Aliases: []backend.InventoryEntry{
+			{Name: "coding", Alias: true, BackendName: "vllm", BackendType: "openai", Model: "qwen4-35b-a3b", Live: true, Allowed: true},
+			{Name: "homeassistant", Alias: true, BackendName: "vllm", BackendType: "openai", Model: "qwen4-35b-a3b", Live: true, Allowed: true},
+		},
+	}
+	data := NewModelsPageHandler(fakeInventory{inv}, cfg).pageData(inv, "http://proxy.lan:11435")
+
+	codingCopy := data.Rows[0].CopyText
+	if !strings.Contains(codingCopy, "- The proxy applies: force_prompt_cache") || strings.Contains(codingCopy, "extra_body") {
+		t.Fatalf("coding CopyText unexpected:\n%s", codingCopy)
+	}
+	haCopy := data.Rows[1].CopyText
+	wantLine := `- The proxy applies: force_prompt_cache; tool_blacklist: HassMediaSearchAndPlay; extra_body: {"chat_template_kwargs":{"enable_thinking":false}}`
+	if !strings.Contains(haCopy, wantLine) {
+		t.Fatalf("homeassistant CopyText missing %q:\n%s", wantLine, haCopy)
 	}
 }

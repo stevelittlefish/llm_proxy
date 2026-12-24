@@ -140,11 +140,11 @@ func (h *ModelsPageHandler) row(e backend.InventoryEntry) modelsPageRow {
 	if row.Context == 0 {
 		row.Context = e.Info.Details.ContextLength
 	}
-	if b := h.config.Backends[e.BackendName]; b != nil {
-		if s := b.Models[e.Model]; s != nil {
-			row.Settings = describeSettings(*s)
-		}
+	aliasName := ""
+	if e.Alias {
+		aliasName = e.Name
 	}
+	row.Settings = describeSettings(h.config.EffectiveSettings(e.BackendName, e.Model, aliasName))
 	return row
 }
 

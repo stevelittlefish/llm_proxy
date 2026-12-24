@@ -63,10 +63,10 @@ ollama_thinking = "off"
 	if got := cfg.Backends["strix"].Timeout; got != 300 {
 		t.Fatalf("strix timeout = %d, want default 300", got)
 	}
-	if got := cfg.Aliases["house"]; got != (AliasConfig{Backend: "seaslug", Model: "qwen4-32b"}) {
+	if got := cfg.Aliases["house"]; !reflect.DeepEqual(got, AliasConfig{Backend: "seaslug", Model: "qwen4-32b"}) {
 		t.Fatalf("house alias = %+v", got)
 	}
-	if got := cfg.Aliases["coding-fast"]; got != (AliasConfig{Backend: "ollama", Model: "qwen4:8b"}) {
+	if got := cfg.Aliases["coding-fast"]; !reflect.DeepEqual(got, AliasConfig{Backend: "ollama", Model: "qwen4:8b"}) {
 		t.Fatalf("coding-fast alias = %+v", got)
 	}
 
@@ -279,6 +279,76 @@ func TestLoadRejectsInvalidConfig(t *testing.T) {
 			content: "[backends.o]\ntype = \"ollama\"\nendpoint = \"http://o\"\n[backends.o.models.\"m\"]\nforce_prompt_cache = true\n",
 			wantErr: "force_prompt_cache: only supported on openai backends",
 		},
+		{
+			name:    "extra_body on ollama backend model",
+			content: "[backends.o]\ntype = \"ollama\"\nendpoint = \"http://o\"\n[backends.o.models.\"m\"]\nextra_body = { reasoning_effort = \"low\" }\n",
+			wantErr: "extra_body: only supported on openai backends",
+		},
+		{
+			name:    "unknown key on alias",
+			content: minimalBackend + "[aliases.ha]\nbackend = \"main\"\nmodel = \"m\"\nmystery = 1\n",
+			wantErr: "unknown keys",
+		},
+		{
+			name:    "misplaced extra_body on backend",
+			content: minimalBackend + "extra_body = { a = 1 }\n",
+			wantErr: "unknown keys",
+		},
+		{
+			name:    "typo extra_bdy on alias",
+			content: minimalBackend + "[aliases.ha]\nbackend = \"main\"\nmodel = \"m\"\nextra_bdy = { a = 1 }\n",
+			wantErr: "unknown keys",
+		},
+		{
+			name:    "invalid stream_override on alias",
+			content: minimalBackend + "[aliases.ha]\nbackend = \"main\"\nmodel = \"m\"\nstream_override = \"sometimes\"\n",
+			wantErr: "aliases.ha.stream_override",
+		},
+		{
+			name:    "invalid max_tokens_policy on alias",
+			content: minimalBackend + "[aliases.ha]\nbackend = \"main\"\nmodel = \"m\"\nmax_tokens_policy = \"clamp\"\n",
+			wantErr: "aliases.ha.max_tokens_policy",
+		},
+		{
+			name:    "negative max_tokens_limit on alias",
+			content: minimalBackend + "[aliases.ha]\nbackend = \"main\"\nmodel = \"m\"\nmax_tokens_limit = -5\n",
+			wantErr: "aliases.ha.max_tokens_limit",
+		},
+		{
+			name:    "invalid chat_text_injection mode on alias",
+			content: minimalBackend + "[aliases.ha]\nbackend = \"main\"\nmodel = \"m\"\n[aliases.ha.chat_text_injection]\nmode = \"middle\"\n",
+			wantErr: "aliases.ha.chat_text_injection.mode",
+		},
+		{
+			name:    "invalid ollama_thinking on alias",
+			content: "[backends.o]\ntype = \"ollama\"\nendpoint = \"http://o\"\n[aliases.ha]\nbackend = \"o\"\nmodel = \"m\"\nollama_thinking = \"nope\"\n",
+			wantErr: "aliases.ha.ollama_thinking",
+		},
+		{
+			name:    "ollama_thinking on openai alias",
+			content: minimalBackend + "[aliases.ha]\nbackend = \"main\"\nmodel = \"m\"\nollama_thinking = \"off\"\n",
+			wantErr: "aliases.ha.ollama_thinking: only supported on ollama backends",
+		},
+		{
+			name:    "gemma_4_fix on ollama alias",
+			content: "[backends.o]\ntype = \"ollama\"\nendpoint = \"http://o\"\n[aliases.ha]\nbackend = \"o\"\nmodel = \"m\"\ngemma_4_fix = true\n",
+			wantErr: "aliases.ha.gemma_4_fix: only supported on openai backends",
+		},
+		{
+			name:    "force_prompt_cache on ollama alias",
+			content: "[backends.o]\ntype = \"ollama\"\nendpoint = \"http://o\"\n[aliases.ha]\nbackend = \"o\"\nmodel = \"m\"\nforce_prompt_cache = true\n",
+			wantErr: "aliases.ha.force_prompt_cache: only supported on openai backends",
+		},
+		{
+			name:    "extra_body on ollama alias",
+			content: "[backends.o]\ntype = \"ollama\"\nendpoint = \"http://o\"\n[aliases.ha]\nbackend = \"o\"\nmodel = \"m\"\nextra_body = { reasoning_effort = \"low\" }\n",
+			wantErr: "aliases.ha.extra_body: only supported on openai backends",
+		},
+		{
+			name:    "non-JSON extra_body float nan",
+			content: minimalBackend + "[aliases.ha]\nbackend = \"main\"\nmodel = \"m\"\nextra_body = { temperature = nan }\n",
+			wantErr: "aliases.ha.extra_body: invalid JSON value",
+		},
 	}
 
 	for _, tt := range tests {
@@ -402,6 +472,132 @@ text = "/nothink"
 	}
 	if _, err := Load(writeTestConfig(t, translated)); err != nil {
 		t.Fatalf("Load(translated) error = %v\n%s", err, translated)
+	}
+}
+
+func TestLoadAliasOverridesAndEffectiveSettings(t *testing.T) {
+	path := writeTestConfig(t, `
+[backends.qwen4-trial]
+type = "openai"
+endpoint = "http://qwen4-trial:8000"
+
+[backends.qwen4-trial.models."qwen4-35b-a3b"]
+gemma_4_fix = true
+force_prompt_cache = true
+tool_blacklist = ["default_tool"]
+stream_override = "always"
+max_tokens_policy = "drop_above"
+max_tokens_limit = 16000
+extra_body = { chat_template_kwargs = { enable_thinking = true, keep_me = "yes" }, top_k = 20 }
+
+[backends.qwen4-trial.models."qwen4-35b-a3b".chat_text_injection]
+text = "/think"
+mode = "system"
+
+[aliases]
+coding = { backend = "qwen4-trial", model = "qwen4-35b-a3b" }
+
+[aliases.homeassistant]
+backend = "qwen4-trial"
+model = "qwen4-35b-a3b"
+gemma_4_fix = false
+tool_blacklist = ["HassMediaSearchAndPlay"]
+max_tokens_policy = "drop_above"
+max_tokens_limit = 8000
+extra_body = { chat_template_kwargs = { enable_thinking = false }, reasoning_effort = "low" }
+
+[aliases.homeassistant.chat_text_injection]
+text = ""
+
+[aliases.clear_tools]
+backend = "qwen4-trial"
+model = "qwen4-35b-a3b"
+tool_blacklist = []
+
+[aliases.subtable_extra]
+backend = "qwen4-trial"
+model = "qwen4-35b-a3b"
+
+[aliases.subtable_extra.extra_body.chat_template_kwargs]
+enable_thinking = false
+`)
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+
+	// coding alias has no overrides: inherits all model settings unchanged.
+	coding := cfg.EffectiveSettings("qwen4-trial", "qwen4-35b-a3b", "coding")
+	wantCoding := ModelSettings{
+		Gemma4Fix:        true,
+		ForcePromptCache: true,
+		ToolBlacklist:    []string{"default_tool"},
+		StreamOverride:   "always",
+		MaxTokensPolicy:  "drop_above",
+		MaxTokensLimit:   16000,
+		OllamaThinking:   "passthrough",
+		ChatTextInjection: ChatTextInjectionConfig{
+			Text: "/think",
+			Mode: "system",
+		},
+		ExtraBody: map[string]any{
+			"chat_template_kwargs": map[string]any{
+				"enable_thinking": true,
+				"keep_me":         "yes",
+			},
+			"top_k": int64(20),
+		},
+	}
+	if !reflect.DeepEqual(coding, wantCoding) {
+		t.Fatalf("coding effective settings =\n%+v\nwant\n%+v", coding, wantCoding)
+	}
+
+	// homeassistant alias overrides specified fields (including falsy/empty ones)
+	// and deep-merges extra_body on top of model extra_body.
+	ha := cfg.EffectiveSettings("qwen4-trial", "qwen4-35b-a3b", "homeassistant")
+	wantHA := ModelSettings{
+		Gemma4Fix:        false,
+		ForcePromptCache: true, // inherited
+		ToolBlacklist:    []string{"HassMediaSearchAndPlay"},
+		StreamOverride:   "always", // inherited
+		MaxTokensPolicy:  "drop_above",
+		MaxTokensLimit:   8000,
+		OllamaThinking:   "passthrough",
+		ChatTextInjection: ChatTextInjectionConfig{
+			Text: "",       // explicitly cleared
+			Mode: "system", // inherited
+		},
+		ExtraBody: map[string]any{
+			"chat_template_kwargs": map[string]any{
+				"enable_thinking": false,
+				"keep_me":         "yes",
+			},
+			"top_k":            int64(20),
+			"reasoning_effort": "low",
+		},
+	}
+	if !reflect.DeepEqual(ha, wantHA) {
+		t.Fatalf("homeassistant effective settings =\n%+v\nwant\n%+v", ha, wantHA)
+	}
+
+	// clear_tools alias explicitly clears the model's tool_blacklist.
+	cleared := cfg.EffectiveSettings("qwen4-trial", "qwen4-35b-a3b", "clear_tools")
+	if len(cleared.ToolBlacklist) != 0 {
+		t.Fatalf("clear_tools ToolBlacklist = %v, want empty", cleared.ToolBlacklist)
+	}
+
+	// subtable_extra uses nested TOML subtable syntax for extra_body.
+	subtable := cfg.EffectiveSettings("qwen4-trial", "qwen4-35b-a3b", "subtable_extra")
+	if got := subtable.ExtraBody["chat_template_kwargs"].(map[string]any)["enable_thinking"]; got != false {
+		t.Fatalf("subtable_extra enable_thinking = %v, want false", got)
+	}
+
+	// Mutating returned ExtraBody must not mutate stored config.
+	ha.ExtraBody["chat_template_kwargs"].(map[string]any)["enable_thinking"] = true
+	haAgain := cfg.EffectiveSettings("qwen4-trial", "qwen4-35b-a3b", "homeassistant")
+	if got := haAgain.ExtraBody["chat_template_kwargs"].(map[string]any)["enable_thinking"]; got != false {
+		t.Fatalf("mutated config ExtraBody: got %v, want false", got)
 	}
 }
 

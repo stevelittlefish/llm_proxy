@@ -13,8 +13,9 @@ import (
 // ProxyOptions carries per-model behaviour switches from the proxy's
 // config to the backend. Never sent upstream.
 type ProxyOptions struct {
-	ForcePromptCache bool // OpenAI backend: send cache_prompt=true
-	Gemma4Fix        bool // OpenAI backend: Gemma 4 streaming mitigation
+	ForcePromptCache bool           // OpenAI backend: send cache_prompt=true
+	Gemma4Fix        bool           // OpenAI backend: Gemma 4 streaming mitigation
+	ExtraBody        map[string]any // OpenAI backend: deep-merged into outgoing /v1/chat/completions JSON
 }
 
 // GenerateRequest represents an Ollama generate request

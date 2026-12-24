@@ -15,6 +15,7 @@ func TestOpenAIChatChoiceUnmarshalMapsReasoningFields(t *testing.T) {
 		{"reasoning_content", `{"choices":[{"message":{"role":"assistant","content":"2103","reasoning_content":"think"}}]}`},
 		{"ollama thinking", `{"choices":[{"message":{"role":"assistant","content":"2103","thinking":"think"}}]}`},
 		{"delta reasoning", `{"choices":[{"delta":{"reasoning":"think"}}]}`},
+		{"delta reasoning_content", `{"choices":[{"delta":{"reasoning_content":"think"}}]}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
