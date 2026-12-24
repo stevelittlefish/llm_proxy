@@ -180,6 +180,21 @@ func (o *OpenAIBackend) handleStreamingCompletion(ctx context.Context, body io.R
 		if len(openaiResp.Choices) > 0 {
 			choice := openaiResp.Choices[0]
 
+			if text := choice.Text; text != "" {
+				tokenCount++
+				ollamaResp := models.GenerateResponse{
+					Model:     model,
+					CreatedAt: time.Now(),
+					Response:  text,
+					Done:      false,
+				}
+				select {
+				case respChan <- ollamaResp:
+				case <-ctx.Done():
+					return
+				}
+			}
+
 			// Check if this is the final chunk with finish_reason
 			if choice.FinishReason != "" && choice.FinishReason != "null" {
 				// Store raw response before sending final message
@@ -197,24 +212,6 @@ func (o *OpenAIBackend) handleStreamingCompletion(ctx context.Context, body io.R
 					EvalCount:          tokenCount,
 					EvalDuration:       totalDuration,
 				}
-				return
-			}
-
-			text := choice.Text
-			if text != "" {
-				tokenCount++
-			}
-
-			ollamaResp := models.GenerateResponse{
-				Model:     model,
-				CreatedAt: time.Now(),
-				Response:  text,
-				Done:      false,
-			}
-
-			select {
-			case respChan <- ollamaResp:
-			case <-ctx.Done():
 				return
 			}
 		}
@@ -663,16 +660,40 @@ func (o *OpenAIBackend) handleStreamingChat(ctx context.Context, body io.Reader,
 		if len(openaiResp.Choices) > 0 {
 			choice := openaiResp.Choices[0]
 
-			// Check if this is the final chunk with finish_reason
-			if choice.FinishReason != "" && choice.FinishReason != "null" {
-				doneReason = choice.FinishReason
-				sendToolCalls()
-				continue
-			}
-
+			// Process delta before checking finish_reason: backends using
+			// speculative decoding (e.g. vLLM DFlash-2) can emit the final
+			// tokens or tool-call fragments in the same chunk as finish_reason.
 			if choice.Delta != nil {
+				// Handle regular content and reasoning
+				if choice.Delta.Content != "" || choice.Delta.Thinking != "" {
+					tokenCount++
+
+					// Set role to "assistant" if empty
+					role := choice.Delta.Role
+					if role == "" {
+						role = "assistant"
+					}
+
+					ollamaResp := models.ChatResponse{
+						Model:     model,
+						CreatedAt: time.Now(),
+						Message: models.Message{
+							Role:     role,
+							Content:  choice.Delta.Content,
+							Thinking: choice.Delta.Thinking,
+						},
+						Done: false,
+					}
+
+					select {
+					case respChan <- ollamaResp:
+					case <-ctx.Done():
+						return
+					}
+				}
+
 				// Handle tool calls by accumulating them
-				if choice.Delta.ToolCalls != nil && len(choice.Delta.ToolCalls) > 0 {
+				if len(choice.Delta.ToolCalls) > 0 {
 					for _, tc := range choice.Delta.ToolCalls {
 						tcMap, ok := tc.(map[string]interface{})
 						if !ok {
@@ -713,37 +734,14 @@ func (o *OpenAIBackend) handleStreamingChat(ctx context.Context, body io.Reader,
 
 						toolCallsState[index] = state
 					}
-					// Don't send tool call chunks immediately, continue accumulating
-					continue
 				}
+			}
 
-				// Handle regular content and reasoning
-				if choice.Delta.Content != "" || choice.Delta.Thinking != "" {
-					tokenCount++
-
-					// Set role to "assistant" if empty
-					role := choice.Delta.Role
-					if role == "" {
-						role = "assistant"
-					}
-
-					ollamaResp := models.ChatResponse{
-						Model:     model,
-						CreatedAt: time.Now(),
-						Message: models.Message{
-							Role:     role,
-							Content:  choice.Delta.Content,
-							Thinking: choice.Delta.Thinking,
-						},
-						Done: false,
-					}
-
-					select {
-					case respChan <- ollamaResp:
-					case <-ctx.Done():
-						return
-					}
-				}
+			// Check if this is the final chunk with finish_reason
+			if choice.FinishReason != "" && choice.FinishReason != "null" {
+				doneReason = choice.FinishReason
+				sendToolCalls()
+				continue
 			}
 		}
 	}
