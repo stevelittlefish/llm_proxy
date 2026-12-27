@@ -63,7 +63,7 @@ GOCACHE=/tmp/llm_proxy_go_build CGO_ENABLED=0 go test ./...
 
 - Chat/generate handlers take a `ModelRouter` (implemented by `*backend.Router`) and call `Resolve` before touching the request. The returned `backend.Target` gives the backend to call, its name and type, and the upstream model.
 - Settings are looked up with `targetSettings(cfg, target)` (`cfg.EffectiveSettings(t.BackendName, t.Model, t.Alias)`), which starts from the resolved backend + upstream model's `ModelSettings` and overlays any per-alias overrides defined on `cfg.Aliases[t.Alias]`.
-- Handlers set the outbound model to `target.Model`, but responses and the `model` log column always use the name the client asked for. `/api/chat` and `/api/generate` overwrite `resp.Model` per chunk; the OpenAI handler already writes the requested name.
+- Handlers set the outbound model to `target.Model`, but responses and the `model` log column always use the name the client asked for. Where the request went is logged in the `backend_name` and `upstream_model` columns (empty if it never resolved). `/api/chat` and `/api/generate` overwrite `resp.Model` per chunk; the OpenAI handler already writes the requested name.
 - Resolve failures return 404 in the endpoint's own error format (`writeOllamaError` / `writeOpenAIError`) and are logged to SQLite.
 - A backend's optional `allowed_models` (`NamedBackend.Allowed`) limits which models are listed and routable by name; aliases bypass it by design. The router keeps the full live lists and filters at lookup/listing time, so alias visibility still works for non-allowed targets.
 - Model list/show handlers take a `ModelSource`, which both `*backend.Router` and any `backend.Backend` satisfy.
@@ -107,7 +107,7 @@ Server-wide options (`[server]`, `[database]`) follow the same steps on their ow
 - Add focused tests when changing request translation, handler response formats, or database behavior.
 - Existing useful test areas:
   - `backend/convert_test.go` for tool-call conversion to OpenAI format.
-  - `database/sqlite_test.go` for SQLite round trips.
+  - `database/sqlite_test.go` for SQLite round trips and upgrading older databases.
   - `handlers/openai_frontend_test.go` for OpenAI-compatible frontend behavior.
   - `handlers/llmlog_test.go` for log formatting.
   - `handlers/request_sanitization_test.go` and `handlers/stream_override_test.go` for the spy-backend, cross-endpoint parity test pattern used for request-mutation features.

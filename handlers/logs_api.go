@@ -36,6 +36,8 @@ type logsAPILogEntry struct {
 	LatencyMs        int64     `json:"latency_ms"`
 	Stream           bool      `json:"stream"`
 	BackendType      string    `json:"backend_type"`
+	BackendName      string    `json:"backend_name"`
+	UpstreamModel    string    `json:"upstream_model"`
 	Error            string    `json:"error"`
 	FrontendURL      string    `json:"frontend_url"`
 	BackendURL       string    `json:"backend_url"`
@@ -202,17 +204,19 @@ func parseLogsFilter(r *http.Request) (database.LogFilter, bool, error) {
 	}
 
 	return database.LogFilter{
-		Model:       q.Get("model"),
-		Endpoint:    q.Get("endpoint"),
-		BackendType: q.Get("backend_type"),
-		Query:       q.Get("q"),
-		Order:       order,
-		Status:      status,
-		ErrorsOnly:  errorsOnly,
-		Since:       since,
-		Until:       until,
-		Limit:       limit,
-		Offset:      offset,
+		Model:         q.Get("model"),
+		Endpoint:      q.Get("endpoint"),
+		BackendType:   q.Get("backend_type"),
+		BackendName:   q.Get("backend_name"),
+		UpstreamModel: q.Get("upstream_model"),
+		Query:         q.Get("q"),
+		Order:         order,
+		Status:        status,
+		ErrorsOnly:    errorsOnly,
+		Since:         since,
+		Until:         until,
+		Limit:         limit,
+		Offset:        offset,
 	}, includeBodies, nil
 }
 
@@ -226,19 +230,21 @@ func (e *parseParamError) Error() string {
 
 func logEntryToAPI(entry database.LogEntry, includeBodies bool) logsAPILogEntry {
 	apiEntry := logsAPILogEntry{
-		ID:          entry.ID,
-		Timestamp:   entry.Timestamp.UTC(),
-		Endpoint:    entry.Endpoint,
-		Method:      entry.Method,
-		Model:       entry.Model,
-		StatusCode:  entry.StatusCode,
-		LatencyMs:   entry.LatencyMs,
-		Stream:      entry.Stream,
-		BackendType: entry.BackendType,
-		Error:       entry.Error,
-		FrontendURL: entry.FrontendURL,
-		BackendURL:  entry.BackendURL,
-		LastMessage: entry.LastMessage,
+		ID:            entry.ID,
+		Timestamp:     entry.Timestamp.UTC(),
+		Endpoint:      entry.Endpoint,
+		Method:        entry.Method,
+		Model:         entry.Model,
+		StatusCode:    entry.StatusCode,
+		LatencyMs:     entry.LatencyMs,
+		Stream:        entry.Stream,
+		BackendType:   entry.BackendType,
+		BackendName:   entry.BackendName,
+		UpstreamModel: entry.UpstreamModel,
+		Error:         entry.Error,
+		FrontendURL:   entry.FrontendURL,
+		BackendURL:    entry.BackendURL,
+		LastMessage:   entry.LastMessage,
 	}
 	if includeBodies {
 		apiEntry.FrontendRequest = entry.FrontendRequest

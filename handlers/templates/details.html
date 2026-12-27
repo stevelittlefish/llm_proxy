@@ -389,6 +389,18 @@
                     <div class="info-label">Model</div>
                     <div class="info-value">{{.Model}}</div>
                 </div>
+                {{if .UpstreamModel}}
+                <div class="info-item">
+                    <div class="info-label">Upstream Model</div>
+                    <div class="info-value">{{.UpstreamModel}}</div>
+                </div>
+                {{end}}
+                {{if .BackendName}}
+                <div class="info-item">
+                    <div class="info-label">Backend</div>
+                    <div class="info-value">{{.BackendName}}</div>
+                </div>
+                {{end}}
                 <div class="info-item">
                     <div class="info-label">Status Code</div>
                     <div class="info-value {{if statusOK .StatusCode}}status-ok{{else}}status-error{{end}}">{{.StatusCode}}</div>

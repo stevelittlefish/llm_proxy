@@ -530,7 +530,7 @@ The proxy implements the following basic OpenAI API endpoints:
 - `GET /logs` - Paginated list of all requests/responses
 - `GET /logs/details?id=<id>` - Detailed view of a specific request
 - `GET /logs/download?id=<id>` - Download one complete log entry as Markdown for debugging
-- `GET /api/logs` - JSON list of logged requests; supports filters such as `limit`, `offset`, `model`, `endpoint`, `backend_type`, `status`, `errors_only`, `since`, `until`, `q`, `order`, and `bodies`
+- `GET /api/logs` - JSON list of logged requests; supports filters such as `limit`, `offset`, `model`, `endpoint`, `backend_type`, `backend_name`, `upstream_model`, `status`, `errors_only`, `since`, `until`, `q`, `order`, and `bodies`
 - `GET /api/logs/{id}` - JSON detail for one logged request, always including frontend/backend request and response bodies
 - `GET /api/logs?id=<id>` - Query-parameter form of the same JSON detail endpoint
 - `GET /health` - Health check endpoint (returns "OK")
@@ -672,6 +672,8 @@ The script will:
 5. Show a summary and ask for confirmation
 6. Create an annotated tag with your message
 7. Push the tag to GitHub
+
+Pass `-y` before the version to skip the confirmation, for example from a script. With `-y`, uncommitted changes or a branch other than `master` stop the release instead of prompting. The script only pushes the tag, so push `master` as well.
 
 GitHub Actions will then automatically:
 1. Build a Linux x86_64 binary

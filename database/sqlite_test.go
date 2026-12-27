@@ -227,3 +227,44 @@ func TestEntryNavigationUsesAdjacentIDs(t *testing.T) {
 		t.Fatalf("next after last = %v, want nil", *noNext)
 	}
 }
+
+func TestNewUpgradesDatabaseWithoutRoutingColumns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "llm_proxy.db")
+	db, err := New(path)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if err := db.Log(LogEntry{Timestamp: time.Now().Add(-time.Hour), Model: "old"}); err != nil {
+		t.Fatalf("Log(old) error = %v", err)
+	}
+	// Put the table back to how it was before the columns were introduced.
+	for _, column := range []string{"backend_name", "upstream_model"} {
+		if _, err := db.conn.Exec("ALTER TABLE request DROP COLUMN " + column); err != nil {
+			t.Fatalf("drop %s: %v", column, err)
+		}
+	}
+	db.Close()
+
+	// Open twice: the second time there is nothing left to add.
+	for i := 0; i < 2; i++ {
+		db, err = New(path)
+		if err != nil {
+			t.Fatalf("New() on existing database, attempt %d: %v", i+1, err)
+		}
+		defer db.Close()
+	}
+	if err := db.Log(LogEntry{Timestamp: time.Now(), Model: "house", BackendName: "seaslug", UpstreamModel: "gemma4-31b"}); err != nil {
+		t.Fatalf("Log(new) error = %v", err)
+	}
+
+	entries, err := db.GetRecentEntries(10, 0)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("GetRecentEntries() = %v, %v; want 2 entries", entries, err)
+	}
+	if entries[0].BackendName != "seaslug" || entries[0].UpstreamModel != "gemma4-31b" {
+		t.Fatalf("new entry = %q, %q", entries[0].BackendName, entries[0].UpstreamModel)
+	}
+	if entries[1].Model != "old" || entries[1].BackendName != "" || entries[1].UpstreamModel != "" {
+		t.Fatalf("old entry = %+v", entries[1])
+	}
+}

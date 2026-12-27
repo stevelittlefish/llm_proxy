@@ -27,6 +27,12 @@ func formatLLMLog(e *database.LogEntry) string {
 	}
 	fmt.Fprintf(&b, "| Status | %s |\n", statusLabel)
 	fmt.Fprintf(&b, "| Latency | %d ms |\n", e.LatencyMs)
+	if e.UpstreamModel != "" {
+		fmt.Fprintf(&b, "| Upstream model | %s |\n", e.UpstreamModel)
+	}
+	if e.BackendName != "" {
+		fmt.Fprintf(&b, "| Backend | %s |\n", e.BackendName)
+	}
 	fmt.Fprintf(&b, "| Backend type | %s |\n", e.BackendType)
 	fmt.Fprintf(&b, "| Streaming | %v |\n", e.Stream)
 	fmt.Fprintf(&b, "| Frontend URL | %s |\n", e.FrontendURL)

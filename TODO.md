@@ -139,12 +139,11 @@ ollama_thinking = "off"              # passthrough | off | on
       setting applies only to its model.
 
 ### Logging and UI
-- [ ] Store the backend name and the upstream model alongside the
+- [x] Store the backend name and the upstream model alongside the
       requested model (add columns with a migration that tolerates
-      existing databases).
-- [ ] Show them in `/logs`, `/logs/details` and `/api/logs`.
+      existing databases). (2026-12-27)
+- [x] Show them in `/logs`, `/logs/details` and `/api/logs`. (2026-12-27)
 - [x] Home page: list the backends, aliases and per-model settings.
-- [ ] Home page: show which aliases and models are currently live.
 
 ### Docs
 - [x] Rewrite `config.toml.example` in the new format.

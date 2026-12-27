@@ -230,6 +230,8 @@ func (h *GenerateHandler) logRequest(startTime time.Time, model string, target b
 		LatencyMs:        latency,
 		Stream:           stream,
 		BackendType:      target.BackendType,
+		BackendName:      target.BackendName,
+		UpstreamModel:    target.Model,
 		Error:            errMsg,
 		FrontendURL:      fmt.Sprintf("http://%s:%d/api/generate", h.config.Server.Host, h.config.Server.Port),
 		BackendURL:       backendURL,

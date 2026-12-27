@@ -7,21 +7,23 @@ import (
 	"time"
 )
 
-const logEntryColumns = "id, timestamp, endpoint, method, model, prompt, response, status_code, latency_ms, stream, backend_type, error, frontend_url, backend_url, frontend_request, frontend_response, backend_request, backend_response, last_message"
+const logEntryColumns = "id, timestamp, endpoint, method, model, prompt, response, status_code, latency_ms, stream, backend_type, error, frontend_url, backend_url, frontend_request, frontend_response, backend_request, backend_response, last_message, backend_name, upstream_model"
 
 // LogFilter contains filters for querying request logs.
 type LogFilter struct {
-	Model       string
-	Endpoint    string
-	BackendType string
-	Query       string
-	Order       string
-	Status      *int
-	ErrorsOnly  bool
-	Since       *time.Time
-	Until       *time.Time
-	Limit       int
-	Offset      int
+	Model         string
+	Endpoint      string
+	BackendType   string
+	BackendName   string
+	UpstreamModel string
+	Query         string
+	Order         string
+	Status        *int
+	ErrorsOnly    bool
+	Since         *time.Time
+	Until         *time.Time
+	Limit         int
+	Offset        int
 }
 
 // GetRecentEntries returns the most recent log entries with pagination
@@ -71,6 +73,8 @@ func (db *DB) GetEntryByID(id int64) (*LogEntry, error) {
 		&entry.BackendRequest,
 		&entry.BackendResponse,
 		&entry.LastMessage,
+		&entry.BackendName,
+		&entry.UpstreamModel,
 	)
 
 	if err == sql.ErrNoRows {
@@ -154,6 +158,14 @@ func buildLogWhere(filter LogFilter) (string, []interface{}) {
 		clauses = append(clauses, "backend_type = ?")
 		args = append(args, filter.BackendType)
 	}
+	if filter.BackendName != "" {
+		clauses = append(clauses, "backend_name = ?")
+		args = append(args, filter.BackendName)
+	}
+	if filter.UpstreamModel != "" {
+		clauses = append(clauses, "upstream_model = ?")
+		args = append(args, filter.UpstreamModel)
+	}
 	if filter.Status != nil {
 		clauses = append(clauses, "status_code = ?")
 		args = append(args, *filter.Status)
@@ -204,6 +216,8 @@ func scanLogEntries(rows *sql.Rows) ([]LogEntry, error) {
 			&entry.BackendRequest,
 			&entry.BackendResponse,
 			&entry.LastMessage,
+			&entry.BackendName,
+			&entry.UpstreamModel,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan entry: %w", err)

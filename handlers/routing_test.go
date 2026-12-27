@@ -236,6 +236,9 @@ func TestRoutingAliasAcrossEndpoints(t *testing.T) {
 				if entry.Model != "house" || entry.BackendType != "ollama" || entry.StatusCode != http.StatusOK {
 					t.Fatalf("log entry model=%q backend_type=%q status=%d", entry.Model, entry.BackendType, entry.StatusCode)
 				}
+				if entry.BackendName != "second" || entry.UpstreamModel != "qwen4:8b" {
+					t.Fatalf("log entry backend_name=%q upstream_model=%q", entry.BackendName, entry.UpstreamModel)
+				}
 			})
 		}
 	}
@@ -308,6 +311,9 @@ func TestRoutingUnknownModelAcrossEndpoints(t *testing.T) {
 			if entry.Model != "gemma4-31b" || entry.StatusCode != http.StatusNotFound || entry.Error == "" {
 				t.Fatalf("log entry model=%q status=%d error=%q", entry.Model, entry.StatusCode, entry.Error)
 			}
+			if entry.BackendName != "" || entry.UpstreamModel != "" {
+				t.Fatalf("unrouted request logged backend_name=%q upstream_model=%q", entry.BackendName, entry.UpstreamModel)
+			}
 		})
 	}
 }
@@ -343,5 +349,43 @@ func TestRoutingModelListsAndShow(t *testing.T) {
 	NewShowHandler(f.router).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/show", strings.NewReader(`{"model":"nope"}`)))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("/api/show unknown model status = %d, want 404", rec.Code)
+	}
+}
+
+func TestRoutedBackendAndModelShownInLogs(t *testing.T) {
+	f := newRoutingFixture(t)
+	f.serve(t, "ollama_chat", "house", false)  // entry 1: alias
+	f.serve(t, "ollama_chat", "gemma4", false) // entry 2: real name
+
+	get := func(handler http.HandlerFunc, path string) string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		handler(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, body = %s", path, rec.Code, rec.Body.String())
+		}
+		return rec.Body.String()
+	}
+	web := NewWebHandler(f.db, nil)
+	api := NewLogsAPIHandler(f.db).ServeHTTP
+
+	for _, tt := range []struct {
+		handler http.HandlerFunc
+		path    string
+		want    []string
+	}{
+		{web.IndexHandler, "/logs", []string{"→ qwen4:8b on second<", "→ first<"}},
+		{web.DetailsHandler, "/logs/details?id=1", []string{"Upstream Model", ">qwen4:8b<", ">second<"}},
+		{web.DownloadHandler, "/logs/download?id=1", []string{"| Upstream model | qwen4:8b |", "| Backend | second |"}},
+		{api, "/api/logs/1", []string{`"backend_name":"second"`, `"upstream_model":"qwen4:8b"`}},
+		{api, "/api/logs?backend_name=second", []string{`"total":1`, `"model":"house"`}},
+		{api, "/api/logs?upstream_model=gemma4", []string{`"total":1`, `"backend_name":"first"`}},
+	} {
+		body := get(tt.handler, tt.path)
+		for _, want := range tt.want {
+			if !strings.Contains(body, want) {
+				t.Errorf("GET %s missing %q", tt.path, want)
+			}
+		}
 	}
 }

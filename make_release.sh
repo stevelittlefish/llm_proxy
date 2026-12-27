@@ -1,7 +1,9 @@
 #!/bin/bash
 #
 # Release script for LLM Proxy
-# Usage: ./make_release.sh <version> <message>
+# Usage: ./make_release.sh [-y] <version> <message>
+#   -y, --yes  Skip the final confirmation. Stops instead of asking if there are
+#              uncommitted changes or the branch is not master.
 # Example: ./make_release.sh v1.0.0 "Initial release"
 
 set -e
@@ -12,11 +14,17 @@ GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 NC='\033[0m' # No Color
 
+ASSUME_YES=false
+if [ "$1" = "-y" ] || [ "$1" = "--yes" ]; then
+    ASSUME_YES=true
+    shift
+fi
+
 # Check if version and message are provided
 if [ $# -ne 2 ]; then
     echo -e "${RED}Error: Missing required arguments${NC}"
     echo ""
-    echo "Usage: $0 <version> <message>"
+    echo "Usage: $0 [-y] <version> <message>"
     echo ""
     
     # Show latest tag if available
@@ -57,6 +65,10 @@ fi
 # Check if git repo is clean
 if ! git diff-index --quiet HEAD --; then
     echo -e "${YELLOW}Warning: You have uncommitted changes${NC}"
+    if [ "$ASSUME_YES" = true ]; then
+        echo "Aborted: run without -y to continue anyway."
+        exit 1
+    fi
     read -p "Do you want to continue anyway? (y/N): " -r
     if [[ ! $REPLY =~ ^[Yy]$ ]]; then
         echo "Aborted."
@@ -68,6 +80,10 @@ fi
 CURRENT_BRANCH=$(git branch --show-current)
 if [ "$CURRENT_BRANCH" != "master" ]; then
     echo -e "${YELLOW}Warning: You are on branch '$CURRENT_BRANCH', not 'master'${NC}"
+    if [ "$ASSUME_YES" = true ]; then
+        echo "Aborted: run without -y to continue anyway."
+        exit 1
+    fi
     read -p "Do you want to continue anyway? (y/N): " -r
     if [[ ! $REPLY =~ ^[Yy]$ ]]; then
         echo "Aborted."
@@ -94,10 +110,12 @@ echo "Branch:   $CURRENT_BRANCH"
 echo ""
 
 # Confirm
-read -p "Create and push this release? (y/N): " -r
-if [[ ! $REPLY =~ ^[Yy]$ ]]; then
-    echo "Aborted."
-    exit 1
+if [ "$ASSUME_YES" != true ]; then
+    read -p "Create and push this release? (y/N): " -r
+    if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+        echo "Aborted."
+        exit 1
+    fi
 fi
 
 echo ""

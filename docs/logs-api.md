@@ -29,6 +29,8 @@ curl 'http://localhost:11435/api/logs?limit=50&offset=0'
 | `model` | string | | Exact model match. |
 | `endpoint` | string | | Exact endpoint match, for example `/v1/chat/completions`. |
 | `backend_type` | string | | Exact backend type match, usually `openai` or `ollama`. |
+| `backend_name` | string | | Exact match on the backend's name in `config.toml`. |
+| `upstream_model` | string | | Exact match on the model name sent to the backend. |
 | `status` | integer | | Exact HTTP status code match. |
 | `errors_only` | boolean | `false` | When `true`, only rows with a non-empty error or `status_code >= 400` are returned. |
 | `since` | RFC3339 timestamp | | Inclusive lower bound on `timestamp`. |
@@ -53,11 +55,13 @@ Boolean values use Go's standard boolean parser, so values such as `true`,
       "timestamp": "2026-06-26T22:14:05Z",
       "endpoint": "/v1/chat/completions",
       "method": "POST",
-      "model": "gemma4-31b",
+      "model": "house",
       "status_code": 200,
       "latency_ms": 8123,
       "stream": true,
       "backend_type": "openai",
+      "backend_name": "seaslug",
+      "upstream_model": "gemma4-31b",
       "error": "",
       "frontend_url": "http://localhost:11435/v1/chat/completions",
       "backend_url": "http://ai.example:8008/v1/chat/completions",
@@ -67,11 +71,16 @@ Boolean values use Go's standard boolean parser, so values such as `true`,
 }
 ```
 
+`model` is the name the client asked for, which may be an alias.
+`backend_name` and `upstream_model` record where the request was routed. Both
+are empty for requests that never resolved to a backend and for entries logged
+before these fields were added.
+
 When `bodies=true`, each entry may also include:
 
 ```json
 {
-  "frontend_request": "{\"model\":\"gemma4-31b\",...}",
+  "frontend_request": "{\"model\":\"house\",...}",
   "frontend_response": "data: {...}\n\n",
   "backend_request": "{\"model\":\"gemma4-31b\",...}",
   "backend_response": "data: {...}\n\n"
@@ -97,16 +106,18 @@ includes the raw body fields.
   "timestamp": "2026-06-26T22:14:05Z",
   "endpoint": "/v1/chat/completions",
   "method": "POST",
-  "model": "gemma4-31b",
+  "model": "house",
   "status_code": 200,
   "latency_ms": 8123,
   "stream": true,
   "backend_type": "openai",
+  "backend_name": "seaslug",
+  "upstream_model": "gemma4-31b",
   "error": "",
   "frontend_url": "http://localhost:11435/v1/chat/completions",
   "backend_url": "http://ai.example:8008/v1/chat/completions",
   "last_message": "hello",
-  "frontend_request": "{\"model\":\"gemma4-31b\",...}",
+  "frontend_request": "{\"model\":\"house\",...}",
   "frontend_response": "data: {...}\n\n",
   "backend_request": "{\"model\":\"gemma4-31b\",...}",
   "backend_response": "data: {...}\n\n"
@@ -136,6 +147,12 @@ Last 10 OpenAI frontend chat requests:
 
 ```bash
 curl 'http://localhost:11435/api/logs?endpoint=/v1/chat/completions&backend_type=openai&limit=10'
+```
+
+Requests that a particular model answered, whatever alias they came in under:
+
+```bash
+curl 'http://localhost:11435/api/logs?upstream_model=gemma4-31b&limit=20'
 ```
 
 Find recent failures:

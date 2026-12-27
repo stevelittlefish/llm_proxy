@@ -258,6 +258,8 @@ func (h *ChatHandler) logRequest(startTime time.Time, model string, target backe
 		LatencyMs:        latency,
 		Stream:           stream,
 		BackendType:      target.BackendType,
+		BackendName:      target.BackendName,
+		UpstreamModel:    target.Model,
 		Error:            errMsg,
 		FrontendURL:      fmt.Sprintf("http://%s:%d/api/chat", h.config.Server.Host, h.config.Server.Port),
 		BackendURL:       backendURL,

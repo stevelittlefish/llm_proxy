@@ -258,7 +258,8 @@
                             <div class="cell-content"><a class="request-id" href="/logs/details?id={{.ID}}">#{{.ID}}</a><div class="timestamp">{{.Timestamp.Format "2006-01-02"}} · {{.Timestamp.Format "15:04:05"}}</div></div>
                         </td>
                         <td data-label="Route">
-                            <div class="cell-content"><span class="endpoint">{{.Endpoint}}</span><div class="model">{{.Model}}</div></div>
+                            <div class="cell-content"><span class="endpoint">{{.Endpoint}}</span><div class="model">{{.Model}}</div>
+                            {{if .BackendName}}<div class="model">→ {{if ne .UpstreamModel .Model}}{{.UpstreamModel}} on {{end}}{{.BackendName}}</div>{{end}}</div>
                         </td>
                         <td data-label="Result">
                             <div class="cell-content"><div class="result-line"><span class="{{if statusOK .StatusCode}}status-ok{{else}}status-error{{end}}">{{.StatusCode}}</span><span class="latency">{{.LatencyMs}}ms</span></div>

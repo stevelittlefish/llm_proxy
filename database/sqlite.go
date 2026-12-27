@@ -29,6 +29,8 @@ type LogEntry struct {
 	LatencyMs        int64
 	Stream           bool
 	BackendType      string
+	BackendName      string // Configured name of the backend the request was routed to
+	UpstreamModel    string // Model name sent to the backend (differs from Model for aliases)
 	Error            string
 	FrontendURL      string // Frontend URL that received the request
 	BackendURL       string // Backend URL that was called
@@ -122,7 +124,9 @@ func (db *DB) initSchema() error {
 		frontend_response TEXT,
 		backend_request TEXT,
 		backend_response TEXT,
-		last_message TEXT NOT NULL DEFAULT 'unknown'
+		last_message TEXT NOT NULL DEFAULT 'unknown',
+		backend_name TEXT NOT NULL DEFAULT '',
+		upstream_model TEXT NOT NULL DEFAULT ''
 	);
 
 	CREATE INDEX IF NOT EXISTS idx_timestamp ON request(timestamp);
@@ -131,15 +135,35 @@ func (db *DB) initSchema() error {
 	CREATE INDEX IF NOT EXISTS idx_status_code ON request(status_code);
 	`
 
-	_, err := db.conn.Exec(schema)
-	return err
+	if _, err := db.conn.Exec(schema); err != nil {
+		return err
+	}
+	return db.addMissingColumns()
+}
+
+// addMissingColumns upgrades databases created before these columns existed.
+// Rows logged before the upgrade keep the empty default.
+func (db *DB) addMissingColumns() error {
+	for _, column := range []string{"backend_name", "upstream_model"} {
+		var count int
+		if err := db.conn.QueryRow("SELECT COUNT(*) FROM pragma_table_info('request') WHERE name = ?", column).Scan(&count); err != nil {
+			return fmt.Errorf("failed to inspect request table: %w", err)
+		}
+		if count > 0 {
+			continue
+		}
+		if _, err := db.conn.Exec("ALTER TABLE request ADD COLUMN " + column + " TEXT NOT NULL DEFAULT ''"); err != nil {
+			return fmt.Errorf("failed to add column %s: %w", column, err)
+		}
+	}
+	return nil
 }
 
 // Log inserts a log entry into the database
 func (db *DB) Log(entry LogEntry) error {
 	query := `
-		INSERT INTO request (timestamp, endpoint, method, model, prompt, response, status_code, latency_ms, stream, backend_type, error, frontend_url, backend_url, frontend_request, frontend_response, backend_request, backend_response, last_message)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO request (timestamp, endpoint, method, model, prompt, response, status_code, latency_ms, stream, backend_type, error, frontend_url, backend_url, frontend_request, frontend_response, backend_request, backend_response, last_message, backend_name, upstream_model)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`
 
 	_, err := db.conn.Exec(
@@ -162,6 +186,8 @@ func (db *DB) Log(entry LogEntry) error {
 		entry.BackendRequest,
 		entry.BackendResponse,
 		entry.LastMessage,
+		entry.BackendName,
+		entry.UpstreamModel,
 	)
 
 	if err != nil {
