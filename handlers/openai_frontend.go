@@ -447,6 +447,8 @@ func normalizeOpenAIToolCalls(toolCalls []interface{}, includeIndex bool) []inte
 				switch typedArgs := rawArgs.(type) {
 				case string:
 					args = typedArgs
+				case json.RawMessage:
+					args = string(typedArgs) // exactly what the model wrote
 				default:
 					if data, err := json.Marshal(typedArgs); err == nil {
 						args = string(data)

@@ -791,10 +791,14 @@ func buildToolCallsArray(toolCallsState map[int]struct {
 			continue
 		}
 
-		// Parse arguments JSON string into an object
+		// Turn the arguments string into a JSON object, as Ollama clients expect.
+		// It stays as the model wrote it: decoding it into a map would sort its
+		// keys, and a client replaying that no longer matches the prompt cache.
 		var argsObj interface{}
 		if state.Arguments != "" {
-			if err := json.Unmarshal([]byte(state.Arguments), &argsObj); err != nil {
+			if json.Valid([]byte(state.Arguments)) {
+				argsObj = json.RawMessage(state.Arguments)
+			} else {
 				// If parsing fails, use the string as-is
 				argsObj = state.Arguments
 			}

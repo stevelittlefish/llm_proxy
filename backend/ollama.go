@@ -216,6 +216,7 @@ func normalizeToolCallArgumentsToObjects(messages []models.Message) []models.Mes
 	out := make([]models.Message, len(messages))
 	for i, msg := range messages {
 		out[i] = msg
+		out[i].Reasoning, out[i].ReasoningContent = "", "" // not Ollama's fields
 		if len(msg.ToolCalls) == 0 {
 			continue
 		}

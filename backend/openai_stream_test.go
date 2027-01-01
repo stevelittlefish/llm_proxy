@@ -104,8 +104,8 @@ func TestOpenAIBackendStreamingPreservesToolCallsAndContentOnSameAndFinalChunk(t
 			}
 			tcMap := toolCalls[0].(map[string]interface{})
 			fnMap := tcMap["function"].(map[string]interface{})
-			argsMap, ok := fnMap["arguments"].(map[string]interface{})
-			if !ok || argsMap["city"] != "London" {
+			argsMap := toolCallArgs(t, fnMap["arguments"])
+			if argsMap["city"] != "London" {
 				t.Fatalf("tool call arguments = %#v, want city=London", fnMap["arguments"])
 			}
 		})

@@ -213,7 +213,7 @@ func TestOpenAIBackendStreamingChatAccumulatesToolCalls(t *testing.T) {
 	}
 	tc := toolCalls[0].(map[string]interface{})
 	fn := tc["function"].(map[string]interface{})
-	args := fn["arguments"].(map[string]interface{})
+	args := toolCallArgs(t, fn["arguments"])
 	if tc["id"] != "call-1" || fn["name"] != "lookup" || args["city"] != "London" {
 		t.Fatalf("tool call = %#v, want accumulated lookup London", tc)
 	}
@@ -308,6 +308,17 @@ func TestOllamaBackendChatHandlesLargeStreamingLine(t *testing.T) {
 	if !strings.Contains(meta.RawResponse, largeContent) {
 		t.Fatal("RawResponse does not contain large streamed payload")
 	}
+}
+
+// toolCallArgs decodes a tool call's arguments, which are kept as the JSON the
+// model wrote.
+func toolCallArgs(t *testing.T, v interface{}) map[string]interface{} {
+	t.Helper()
+	var args map[string]interface{}
+	if raw, ok := v.(json.RawMessage); !ok || json.Unmarshal(raw, &args) != nil {
+		t.Fatalf("arguments = %#v, want a JSON object", v)
+	}
+	return args
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

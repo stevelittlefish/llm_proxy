@@ -152,6 +152,14 @@ type Message struct {
 	ToolCalls  []interface{} `json:"tool_calls,omitempty"`
 	ToolCallID string        `json:"tool_call_id,omitempty"`
 
+	// Reasoning and ReasoningContent are an OpenAI client sending the model its
+	// own earlier thinking back, under whichever name it uses. They only pass
+	// through to an OpenAI backend; thinking in a response is always Thinking.
+	// Dropping them changes the prompt from what the model generated, which
+	// costs it its train of thought and the backend its prompt cache.
+	Reasoning        string `json:"reasoning,omitempty"`
+	ReasoningContent string `json:"reasoning_content,omitempty"`
+
 	// RawContent preserves the original JSON value for OpenAI multimodal
 	// content arrays. Content remains the flattened text view used by Ollama
 	// compatibility, logging, and text-only features; MarshalJSON emits
@@ -224,17 +232,21 @@ func (m Message) MarshalJSON() ([]byte, error) {
 	}
 
 	aux := struct {
-		Role       string          `json:"role"`
-		Content    json.RawMessage `json:"content"`
-		Thinking   string          `json:"thinking,omitempty"`
-		ToolCalls  []interface{}   `json:"tool_calls,omitempty"`
-		ToolCallID string          `json:"tool_call_id,omitempty"`
+		Role             string          `json:"role"`
+		Content          json.RawMessage `json:"content"`
+		Thinking         string          `json:"thinking,omitempty"`
+		Reasoning        string          `json:"reasoning,omitempty"`
+		ReasoningContent string          `json:"reasoning_content,omitempty"`
+		ToolCalls        []interface{}   `json:"tool_calls,omitempty"`
+		ToolCallID       string          `json:"tool_call_id,omitempty"`
 	}{
-		Role:       m.Role,
-		Content:    content,
-		Thinking:   m.Thinking,
-		ToolCalls:  m.ToolCalls,
-		ToolCallID: m.ToolCallID,
+		Role:             m.Role,
+		Content:          content,
+		Thinking:         m.Thinking,
+		Reasoning:        m.Reasoning,
+		ReasoningContent: m.ReasoningContent,
+		ToolCalls:        m.ToolCalls,
+		ToolCallID:       m.ToolCallID,
 	}
 	return json.Marshal(aux)
 }
@@ -504,7 +516,11 @@ func (c *OpenAIChatChoice) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	applyReasoning := func(m *Message, r *reasoningFields) {
-		if m == nil || r == nil || m.Thinking != "" {
+		if m == nil || r == nil {
+			return
+		}
+		m.Reasoning, m.ReasoningContent = "", "" // in a response it is Thinking
+		if m.Thinking != "" {
 			return
 		}
 		if r.Reasoning != "" {
