@@ -172,6 +172,12 @@ func (o *OpenAIBackend) handleStreamingCompletion(ctx context.Context, body io.R
 			return
 		}
 
+		if err := backendError([]byte(data)); err != nil {
+			metadata.RawResponse = rawResponse.String()
+			respChan <- models.GenerateResponse{Err: err}
+			return
+		}
+
 		var openaiResp models.OpenAICompletionResponse
 		if err := json.Unmarshal([]byte(data), &openaiResp); err != nil {
 			continue
@@ -217,67 +223,54 @@ func (o *OpenAIBackend) handleStreamingCompletion(ctx context.Context, body io.R
 		}
 	}
 
-	// Check for scanner errors
-	if err := scanner.Err(); err != nil {
-		fmt.Printf("Scanner error in handleStreamingCompletion: %v\n", err)
-	}
-
-	// Send final done message if not already sent
-	totalDuration := time.Since(startTime).Nanoseconds()
+	// The stream ended with neither a finish_reason nor [DONE].
 	metadata.RawResponse = rawResponse.String()
-	respChan <- models.GenerateResponse{
-		Model:              model,
-		CreatedAt:          time.Now(),
-		Response:           "",
-		Done:               true,
-		DoneReason:         "stop",
-		TotalDuration:      totalDuration + 1,
-		PromptEvalCount:    1,
-		PromptEvalDuration: 1,
-		EvalCount:          tokenCount,
-		EvalDuration:       totalDuration,
-	}
+	respChan <- models.GenerateResponse{Err: incompleteReply(scanner.Err())}
 }
 
 // handleNonStreamingCompletion processes non-streaming OpenAI responses
 func (o *OpenAIBackend) handleNonStreamingCompletion(body io.Reader, respChan chan<- models.GenerateResponse, model string, metadata *BackendMetadata) {
 	bodyBytes, err := io.ReadAll(body)
+	metadata.RawResponse = string(bodyBytes)
 	if err != nil {
+		respChan <- models.GenerateResponse{Err: incompleteReply(err)}
 		return
 	}
-	metadata.RawResponse = string(bodyBytes)
 
 	var openaiResp models.OpenAICompletionResponse
 	if err := json.Unmarshal(bodyBytes, &openaiResp); err != nil {
+		respChan <- models.GenerateResponse{Err: fmt.Errorf("failed to decode backend response: %w", err)}
 		return
 	}
 
-	if len(openaiResp.Choices) > 0 {
-		choice := openaiResp.Choices[0]
-		doneReason := "stop"
-		if choice.FinishReason != "" {
-			doneReason = choice.FinishReason
-		}
+	if len(openaiResp.Choices) == 0 {
+		respChan <- models.GenerateResponse{Err: noChoices(bodyBytes)}
+		return
+	}
+	choice := openaiResp.Choices[0]
+	doneReason := "stop"
+	if choice.FinishReason != "" {
+		doneReason = choice.FinishReason
+	}
 
-		// Extract token counts from usage if available, default to 1
-		promptTokens := 1
-		evalTokens := 1
-		if openaiResp.Usage != nil && openaiResp.Usage.PromptTokens > 0 {
-			promptTokens = openaiResp.Usage.PromptTokens
-		}
-		if openaiResp.Usage != nil && openaiResp.Usage.CompletionTokens > 0 {
-			evalTokens = openaiResp.Usage.CompletionTokens
-		}
+	// Extract token counts from usage if available, default to 1
+	promptTokens := 1
+	evalTokens := 1
+	if openaiResp.Usage != nil && openaiResp.Usage.PromptTokens > 0 {
+		promptTokens = openaiResp.Usage.PromptTokens
+	}
+	if openaiResp.Usage != nil && openaiResp.Usage.CompletionTokens > 0 {
+		evalTokens = openaiResp.Usage.CompletionTokens
+	}
 
-		respChan <- models.GenerateResponse{
-			Model:           model,
-			CreatedAt:       time.Now(),
-			Response:        choice.Text,
-			Done:            true,
-			DoneReason:      doneReason,
-			PromptEvalCount: promptTokens,
-			EvalCount:       evalTokens,
-		}
+	respChan <- models.GenerateResponse{
+		Model:           model,
+		CreatedAt:       time.Now(),
+		Response:        choice.Text,
+		Done:            true,
+		DoneReason:      doneReason,
+		PromptEvalCount: promptTokens,
+		EvalCount:       evalTokens,
 	}
 }
 
@@ -577,7 +570,7 @@ func (o *OpenAIBackend) handleStreamingChat(ctx context.Context, body io.Reader,
 	startTime := time.Now()
 	tokenCount := 0
 	var rawResponse strings.Builder
-	doneReason := "stop"
+	doneReason := "" // set once the backend sends a finish_reason
 	var finalUsage *models.OpenAIUsage
 
 	// Tool call accumulation state
@@ -634,18 +627,36 @@ func (o *OpenAIBackend) handleStreamingChat(ctx context.Context, body io.Reader,
 		rawResponse.WriteString(line)
 		rawResponse.WriteString("\n")
 
+		if isKeepAlive(line) {
+			select {
+			case respChan <- models.ChatResponse{KeepAlive: true}:
+			case <-ctx.Done():
+				metadata.RawResponse = rawResponse.String()
+				return
+			}
+			continue
+		}
 		if !strings.HasPrefix(line, "data: ") {
 			continue
 		}
 
 		data := strings.TrimPrefix(line, "data: ")
 		if data == "[DONE]" {
+			if doneReason == "" {
+				doneReason = "stop" // finished, just without saying why
+			}
 			sendToolCalls()
 
 			// Store raw response before sending final message
 			metadata.RawResponse = rawResponse.String()
 			// Send final response with done=true and performance metrics
 			respChan <- finalResponse()
+			return
+		}
+
+		if err := backendError([]byte(data)); err != nil {
+			metadata.RawResponse = rawResponse.String()
+			respChan <- models.ChatResponse{Err: err}
 			return
 		}
 
@@ -746,15 +757,15 @@ func (o *OpenAIBackend) handleStreamingChat(ctx context.Context, body io.Reader,
 		}
 	}
 
-	sendToolCalls()
-
-	// Check for scanner errors
-	if err := scanner.Err(); err != nil {
-		fmt.Printf("Scanner error in handleStreamingChat: %v\n", err)
+	metadata.RawResponse = rawResponse.String()
+	if doneReason == "" {
+		// The stream ended with neither a finish_reason nor [DONE]. Any tool
+		// call still being assembled is dropped: its arguments may be cut short.
+		respChan <- models.ChatResponse{Err: incompleteReply(scanner.Err())}
+		return
 	}
 
-	// Send final done message if not already sent
-	metadata.RawResponse = rawResponse.String()
+	// The reply itself was finished; only the trailing [DONE] is missing.
 	respChan <- finalResponse()
 }
 
@@ -810,51 +821,55 @@ func (o *OpenAIBackend) handleNonStreamingChat(body io.Reader, respChan chan<- m
 	startTime := time.Now()
 
 	bodyBytes, err := io.ReadAll(body)
+	metadata.RawResponse = string(bodyBytes)
 	if err != nil {
+		respChan <- models.ChatResponse{Err: incompleteReply(err)}
 		return
 	}
-	metadata.RawResponse = string(bodyBytes)
 
 	var openaiResp models.OpenAIChatResponse
 	if err := json.Unmarshal(bodyBytes, &openaiResp); err != nil {
+		respChan <- models.ChatResponse{Err: fmt.Errorf("failed to decode backend response: %w", err)}
 		return
 	}
 
-	if len(openaiResp.Choices) > 0 && openaiResp.Choices[0].Message != nil {
-		choice := openaiResp.Choices[0]
-		doneReason := "stop"
-		if choice.FinishReason != "" {
-			doneReason = choice.FinishReason
-		}
+	if len(openaiResp.Choices) == 0 || openaiResp.Choices[0].Message == nil {
+		respChan <- models.ChatResponse{Err: noChoices(bodyBytes)}
+		return
+	}
+	choice := openaiResp.Choices[0]
+	doneReason := "stop"
+	if choice.FinishReason != "" {
+		doneReason = choice.FinishReason
+	}
 
-		// Extract token counts from usage if available, default to 1
-		promptTokens := 1
-		evalTokens := 1
-		if openaiResp.Usage != nil && openaiResp.Usage.PromptTokens > 0 {
-			promptTokens = openaiResp.Usage.PromptTokens
-		}
-		if openaiResp.Usage != nil && openaiResp.Usage.CompletionTokens > 0 {
-			evalTokens = openaiResp.Usage.CompletionTokens
-		}
+	// Extract token counts from usage if available, default to 1
+	promptTokens := 1
+	evalTokens := 1
+	if openaiResp.Usage != nil && openaiResp.Usage.PromptTokens > 0 {
+		promptTokens = openaiResp.Usage.PromptTokens
+	}
+	if openaiResp.Usage != nil && openaiResp.Usage.CompletionTokens > 0 {
+		evalTokens = openaiResp.Usage.CompletionTokens
+	}
 
-		// Calculate durations
-		totalDuration := time.Since(startTime).Nanoseconds()
+	// Calculate durations
+	totalDuration := time.Since(startTime).Nanoseconds()
 
-		// Message already includes ToolCalls field, so it passes through automatically
-		respChan <- models.ChatResponse{
-			Model:              model,
-			CreatedAt:          time.Now(),
-			Message:            *choice.Message,
-			Done:               true,
-			DoneReason:         doneReason,
-			TotalDuration:      totalDuration + 1,
-			LoadDuration:       1,
-			PromptEvalCount:    promptTokens,
-			PromptEvalDuration: 1,
-			EvalCount:          evalTokens,
-			EvalDuration:       totalDuration,
-			Usage:              openaiResp.Usage,
-		}
+	// Message already includes ToolCalls field, so it passes through automatically
+	respChan <- models.ChatResponse{
+		Model:              model,
+		CreatedAt:          time.Now(),
+		Message:            *choice.Message,
+		Done:               true,
+		DoneReason:         doneReason,
+		TotalDuration:      totalDuration + 1,
+		LoadDuration:       1,
+		PromptEvalCount:    promptTokens,
+		PromptEvalDuration: 1,
+		EvalCount:          evalTokens,
+		EvalDuration:       totalDuration,
+		Usage:              openaiResp.Usage,
 	}
 }
 

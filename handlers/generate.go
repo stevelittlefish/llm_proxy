@@ -118,8 +118,15 @@ func (h *GenerateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var responses []models.GenerateResponse
 	var combined models.GenerateResponse
 	encoder := json.NewEncoder(w)
+	done := false
+	var backendErr error
 
 	for resp := range respChan {
+		if resp.Err != nil {
+			backendErr = resp.Err
+			break
+		}
+
 		// Echo the name the client asked for, not the upstream one.
 		resp.Model = requestedModel
 		fullResponse.WriteString(resp.Response)
@@ -152,6 +159,7 @@ func (h *GenerateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if clientWantsStream {
 			if err := encoder.Encode(resp); err != nil {
 				log.Printf("Error encoding response: %v", err)
+				backendErr = errClientGone
 				break
 			}
 			if f, ok := w.(http.Flusher); ok {
@@ -160,11 +168,25 @@ func (h *GenerateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if resp.Done {
+			done = true
 			break
 		}
 	}
 
-	if !clientWantsStream {
+	status := http.StatusOK
+	replyErr := replyError(r.Context(), done, backendErr)
+	if replyErr != nil {
+		log.Printf("Generate request failed (model=%q, backend=%q): %v", requestedModel, target.BackendName, replyErr)
+		if clientWantsStream {
+			fmt.Fprintln(w, ollamaStreamError(replyErr))
+		} else {
+			status = http.StatusBadGateway
+			writeOllamaError(w, status, replyErr.Error())
+		}
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+	} else if !clientWantsStream {
 		if err := encoder.Encode(combined); err != nil {
 			log.Printf("Error encoding response: %v", err)
 		}
@@ -201,12 +223,20 @@ func (h *GenerateHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		if replyErr != nil {
+			if frontendRespBuilder.Len() > 0 {
+				frontendRespBuilder.WriteString("\n")
+			}
+			frontendRespBuilder.WriteString(ollamaStreamError(replyErr))
+		}
+	} else if replyErr != nil {
+		frontendRespBuilder.WriteString(ollamaStreamError(replyErr))
 	} else if respJSON, err := json.Marshal(combined); err == nil {
 		frontendRespBuilder.Write(respJSON)
 	}
 
 	// Log the request/response
-	h.logRequest(startTime, requestedModel, target, req, clientWantsStream, fullResponse.String(), http.StatusOK, "", string(frontendReqJSON), frontendRespBuilder.String(), backendMeta.RawRequest, backendMeta.RawResponse, backendMeta.URL)
+	h.logRequest(startTime, requestedModel, target, req, clientWantsStream, fullResponse.String(), status, errText(replyErr), string(frontendReqJSON), frontendRespBuilder.String(), backendMeta.RawRequest, backendMeta.RawResponse, backendMeta.URL)
 }
 
 // logRequest logs the request and response to the database

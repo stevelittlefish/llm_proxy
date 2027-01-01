@@ -236,7 +236,7 @@ Each `[backends.<name>]` section describes one upstream server. The name is your
 - `endpoint`: URL of the backend service
   - For llama.cpp: typically `http://localhost:8080`
   - For Ollama: typically `http://localhost:11434`
-- `timeout`: Request timeout in seconds (default: `300`)
+- `timeout`: How many seconds the backend may send nothing before the proxy gives up on it (default: `300`). It is not a limit on the whole request: a reply may take any length of time while data or keep-alive pings keep arriving. Raise it for a backend that says nothing while it reads a long prompt
 - `public_endpoint`: Optional address clients elsewhere on the network use to reach this backend directly, shown on the `/models` page. Set it when `endpoint` only works from the proxy, such as a Docker service name. Defaults to `endpoint`.
 - `allowed_models`: Optional list of exact model names this backend may list and serve by name. When set, every other model on the backend is hidden from `/v1/models` and `/api/tags`, and requesting it by name gets a `404`. Aliases are not restricted by it, and can point at any model the backend serves. Omit it to allow everything; an empty list is rejected.
 

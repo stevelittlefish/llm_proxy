@@ -358,6 +358,7 @@ type gemma4ScanResult struct {
 	trapped             string // suppressed raw text, log-only
 	channelLeakStripped bool   // a reasoning-channel leak was stripped this attempt
 	channelLeakContent  string // content found wrapped inside it, log-only
+	err                 error  // the reply failed or stopped before it was finished
 }
 
 // scanGemma4ChatStream reads one SSE response body and forwards content to
@@ -374,7 +375,7 @@ func (o *OpenAIBackend) scanGemma4ChatStream(ctx context.Context, body io.Reader
 
 	filter := &gemma4ContentFilter{}
 	tokenCount := 0
-	doneReason := "stop"
+	doneReason := "" // set once the backend sends a finish_reason
 	var finalUsage *models.OpenAIUsage
 	var forwarded strings.Builder
 
@@ -402,8 +403,9 @@ func (o *OpenAIBackend) scanGemma4ChatStream(ctx context.Context, body io.Reader
 		toolCallsSent = true
 	}
 
+	var streamErr error
 	finish := func() gemma4ScanResult {
-		if !filter.Suspect() {
+		if !filter.Suspect() && streamErr == nil {
 			if flushed := filter.Flush(); flushed != "" {
 				tokenCount++
 				forwarded.WriteString(flushed)
@@ -418,6 +420,7 @@ func (o *OpenAIBackend) scanGemma4ChatStream(ctx context.Context, body io.Reader
 		}
 		channelLeakStripped, channelLeakContent := filter.ChannelLeakStripped()
 		return gemma4ScanResult{
+			err:                 streamErr,
 			corrupted:           filter.Suspect(),
 			forwardedText:       forwarded.String(),
 			doneReason:          doneReason,
@@ -434,12 +437,28 @@ func (o *OpenAIBackend) scanGemma4ChatStream(ctx context.Context, body io.Reader
 		rawResponse.WriteString(line)
 		rawResponse.WriteString("\n")
 
+		if isKeepAlive(line) {
+			select {
+			case respChan <- models.ChatResponse{KeepAlive: true}:
+			case <-ctx.Done():
+				streamErr = incompleteReply(ctx.Err())
+				return finish()
+			}
+			continue
+		}
 		if !strings.HasPrefix(line, "data: ") {
 			continue
 		}
 
 		data := strings.TrimPrefix(line, "data: ")
 		if data == "[DONE]" {
+			if doneReason == "" {
+				doneReason = "stop" // finished, just without saying why
+			}
+			return finish()
+		}
+		if err := backendError([]byte(data)); err != nil {
+			streamErr = err
 			return finish()
 		}
 
@@ -474,6 +493,7 @@ func (o *OpenAIBackend) scanGemma4ChatStream(ctx context.Context, body io.Reader
 					Done:      false,
 				}:
 				case <-ctx.Done():
+					streamErr = incompleteReply(ctx.Err())
 					return finish()
 				}
 			}
@@ -494,6 +514,7 @@ func (o *OpenAIBackend) scanGemma4ChatStream(ctx context.Context, body io.Reader
 						Done: false,
 					}:
 					case <-ctx.Done():
+						streamErr = incompleteReply(ctx.Err())
 						return finish()
 					}
 				}
@@ -544,10 +565,10 @@ func (o *OpenAIBackend) scanGemma4ChatStream(ctx context.Context, body io.Reader
 		}
 	}
 
-	if err := scanner.Err(); err != nil {
-		log.Printf("Scanner error in scanGemma4ChatStream: %v", err)
+	if doneReason == "" {
+		// The stream ended with neither a finish_reason nor [DONE].
+		streamErr = incompleteReply(scanner.Err())
 	}
-
 	return finish()
 }
 
@@ -684,6 +705,12 @@ func (o *OpenAIBackend) handleStreamingChatGemma4Fix(ctx context.Context, firstB
 		if result.forwardedText != "" {
 			pendingProse.WriteString(result.forwardedText)
 			anyContentForwardedThisTurn = true
+		}
+
+		if !result.corrupted && result.err != nil {
+			metadata.RawResponse = rawResponse.String()
+			respChan <- models.ChatResponse{Err: result.err}
+			return
 		}
 
 		if !result.corrupted {

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -125,18 +126,18 @@ func (h *OpenAIChatCompletionsHandler) ServeHTTP(w http.ResponseWriter, r *http.
 	}
 
 	if clientWantsStream {
-		h.streamResponse(w, req.Model, target, respChan, startTime, chatReq, string(bodyBytes), backendMeta, originalMessages, originalLastMessage)
+		h.streamResponse(r.Context(), w, req.Model, target, respChan, startTime, chatReq, string(bodyBytes), backendMeta, originalMessages, originalLastMessage)
 		return
 	}
 
-	h.writeResponse(w, req.Model, target, respChan, startTime, chatReq, string(bodyBytes), backendMeta, originalMessages, originalLastMessage)
+	h.writeResponse(r.Context(), w, req.Model, target, respChan, startTime, chatReq, string(bodyBytes), backendMeta, originalMessages, originalLastMessage)
 }
 
 // streamResponse writes the response to the client as an SSE stream. It is
 // driven entirely by what arrives on respChan, so it works whether or not
 // the backend call itself streamed (stream_override can force the backend
 // call to be non-streaming while the client still gets a stream).
-func (h *OpenAIChatCompletionsHandler) streamResponse(w http.ResponseWriter, model string, target backend.Target, respChan <-chan models.ChatResponse, startTime time.Time, req models.ChatRequest, frontendReq string, backendMeta *backend.BackendMetadata, originalMessages []models.Message, originalLastMessage string) {
+func (h *OpenAIChatCompletionsHandler) streamResponse(ctx context.Context, w http.ResponseWriter, model string, target backend.Target, respChan <-chan models.ChatResponse, startTime time.Time, req models.ChatRequest, frontendReq string, backendMeta *backend.BackendMetadata, originalMessages []models.Message, originalLastMessage string) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -146,9 +147,24 @@ func (h *OpenAIChatCompletionsHandler) streamResponse(w http.ResponseWriter, mod
 	var fullResponse string
 	var frontendResp strings.Builder
 	finishReason := "stop"
+	done := false
+	var backendErr error
 	var usage *models.OpenAIUsage
 
 	for resp := range respChan {
+		if resp.KeepAlive {
+			// Pass pings on, so the client can tell slow from dead.
+			writeKeepAlive(w, &frontendResp)
+			if flusher != nil {
+				flusher.Flush()
+			}
+			continue
+		}
+		if resp.Err != nil {
+			backendErr = resp.Err
+			break
+		}
+
 		// A non-streaming backend call (e.g. forced by stream_override)
 		// delivers the full content and Done:true in the same chunk, so
 		// content must be flushed before checking Done, not skipped by it.
@@ -186,6 +202,7 @@ func (h *OpenAIChatCompletionsHandler) streamResponse(w http.ResponseWriter, mod
 		}
 
 		if resp.Done {
+			done = true
 			if resp.DoneReason != "" {
 				finishReason = resp.DoneReason
 			}
@@ -194,38 +211,17 @@ func (h *OpenAIChatCompletionsHandler) streamResponse(w http.ResponseWriter, mod
 		}
 	}
 
-	finalChunk := models.OpenAIChatResponse{
-		ID:      fmt.Sprintf("chatcmpl-%d", startTime.UnixNano()),
-		Object:  "chat.completion.chunk",
-		Created: created,
-		Model:   model,
-		Choices: []models.OpenAIChatChoice{
-			{
-				Index:        0,
-				Delta:        &models.Message{},
-				FinishReason: finishReason,
-			},
-		},
-	}
-	data, err := json.Marshal(finalChunk)
-	if err == nil {
-		writeSSE(w, &frontendResp, string(data))
-	}
-	if usage != nil {
-		usageChunk := models.OpenAIChatResponse{
-			ID:      fmt.Sprintf("chatcmpl-%d", startTime.UnixNano()),
-			Object:  "chat.completion.chunk",
-			Created: created,
-			Model:   model,
-			Choices: []models.OpenAIChatChoice{},
-			Usage:   usage,
-		}
-		data, err := json.Marshal(usageChunk)
-		if err == nil {
+	replyErr := replyError(ctx, done, backendErr)
+	if replyErr != nil {
+		// No finish_reason and no [DONE]: the client must not take this for a
+		// finished reply.
+		log.Printf("OpenAI chat stream failed (model=%q, backend=%q): %v", model, target.BackendName, replyErr)
+		if data, err := json.Marshal(openAIBackendError(replyErr)); err == nil {
 			writeSSE(w, &frontendResp, string(data))
 		}
+	} else {
+		finishStream(w, &frontendResp, model, startTime, created, finishReason, usage)
 	}
-	writeSSE(w, &frontendResp, "[DONE]")
 	if flusher != nil {
 		flusher.Flush()
 	}
@@ -239,20 +235,50 @@ func (h *OpenAIChatCompletionsHandler) streamResponse(w http.ResponseWriter, mod
 		log.Printf("=== Raw OpenAI Chat Response ===\n%s\n================================", frontendResp.String())
 	}
 
-	h.logRequest(startTime, model, target, true, originalMessages, fullResponse, http.StatusOK, "", frontendReq, strings.TrimRight(frontendResp.String(), "\n"), backendMeta.RawRequest, backendMeta.RawResponse, backendMeta.URL, originalLastMessage)
+	h.logRequest(startTime, model, target, true, originalMessages, fullResponse, http.StatusOK, errText(replyErr), frontendReq, strings.TrimRight(frontendResp.String(), "\n"), backendMeta.RawRequest, backendMeta.RawResponse, backendMeta.URL, originalLastMessage)
+}
+
+// finishStream writes the end of a reply the backend finished: the
+// finish_reason, the usage and [DONE].
+func finishStream(w io.Writer, capture *strings.Builder, model string, startTime time.Time, created int64, finishReason string, usage *models.OpenAIUsage) {
+	write := func(choices []models.OpenAIChatChoice, usage *models.OpenAIUsage) {
+		data, err := json.Marshal(models.OpenAIChatResponse{
+			ID:      fmt.Sprintf("chatcmpl-%d", startTime.UnixNano()),
+			Object:  "chat.completion.chunk",
+			Created: created,
+			Model:   model,
+			Choices: choices,
+			Usage:   usage,
+		})
+		if err == nil {
+			writeSSE(w, capture, string(data))
+		}
+	}
+	write([]models.OpenAIChatChoice{{Index: 0, Delta: &models.Message{}, FinishReason: finishReason}}, nil)
+	if usage != nil {
+		write([]models.OpenAIChatChoice{}, usage)
+	}
+	writeSSE(w, capture, "[DONE]")
 }
 
 // writeResponse aggregates whatever arrives on respChan into a single JSON
 // response. It works whether or not the backend call itself streamed
 // (stream_override can force the backend call to stream while the client
 // still gets one combined response).
-func (h *OpenAIChatCompletionsHandler) writeResponse(w http.ResponseWriter, model string, target backend.Target, respChan <-chan models.ChatResponse, startTime time.Time, req models.ChatRequest, frontendReq string, backendMeta *backend.BackendMetadata, originalMessages []models.Message, originalLastMessage string) {
+func (h *OpenAIChatCompletionsHandler) writeResponse(ctx context.Context, w http.ResponseWriter, model string, target backend.Target, respChan <-chan models.ChatResponse, startTime time.Time, req models.ChatRequest, frontendReq string, backendMeta *backend.BackendMetadata, originalMessages []models.Message, originalLastMessage string) {
 	var fullResponse string
 	var fullThinking strings.Builder
 	var toolCalls []interface{}
 	finishReason := "stop"
+	done := false
+	var backendErr error
 	var usage *models.OpenAIUsage
 	for resp := range respChan {
+		if resp.Err != nil {
+			backendErr = resp.Err
+			break
+		}
+		done = done || resp.Done
 		fullResponse += resp.Message.Content
 		fullThinking.WriteString(resp.Message.Thinking)
 		if len(resp.Message.ToolCalls) > 0 {
@@ -264,6 +290,16 @@ func (h *OpenAIChatCompletionsHandler) writeResponse(w http.ResponseWriter, mode
 		if resp.Usage != nil {
 			usage = resp.Usage
 		}
+	}
+
+	if replyErr := replyError(ctx, done, backendErr); replyErr != nil {
+		log.Printf("OpenAI chat request failed (model=%q, backend=%q): %v", model, target.BackendName, replyErr)
+		body, _ := json.Marshal(openAIBackendError(replyErr))
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write(body)
+		h.logRequest(startTime, model, target, false, originalMessages, fullResponse, http.StatusBadGateway, replyErr.Error(), frontendReq, string(body), backendMeta.RawRequest, backendMeta.RawResponse, backendMeta.URL, originalLastMessage)
+		return
 	}
 
 	response := models.OpenAIChatResponse{
@@ -307,6 +343,13 @@ func (h *OpenAIChatCompletionsHandler) writeResponse(w http.ResponseWriter, mode
 
 func writeSSE(w io.Writer, capture *strings.Builder, data string) {
 	line := fmt.Sprintf("data: %s\n\n", data)
+	fmt.Fprint(w, line)
+	capture.WriteString(line)
+}
+
+// writeKeepAlive writes an SSE comment, which clients ignore as data.
+func writeKeepAlive(w io.Writer, capture *strings.Builder) {
+	const line = ": ping\n\n"
 	fmt.Fprint(w, line)
 	capture.WriteString(line)
 }

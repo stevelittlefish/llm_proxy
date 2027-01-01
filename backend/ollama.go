@@ -78,6 +78,12 @@ func (o *OllamaBackend) Generate(ctx context.Context, req models.GenerateRequest
 			rawResponse.WriteString(line)
 			rawResponse.WriteString("\n")
 
+			if err := backendError(scanner.Bytes()); err != nil {
+				metadata.RawResponse = rawResponse.String()
+				respChan <- models.GenerateResponse{Err: err}
+				return
+			}
+
 			var genResp models.GenerateResponse
 			if err := json.Unmarshal(scanner.Bytes(), &genResp); err != nil {
 				// Log error but continue
@@ -96,7 +102,9 @@ func (o *OllamaBackend) Generate(ctx context.Context, req models.GenerateRequest
 				return
 			}
 		}
+		// The stream ended without a done:true line.
 		metadata.RawResponse = rawResponse.String()
+		respChan <- models.GenerateResponse{Err: incompleteReply(scanner.Err())}
 	}()
 
 	return respChan, metadata, nil
@@ -156,6 +164,12 @@ func (o *OllamaBackend) Chat(ctx context.Context, req models.ChatRequest) (<-cha
 			rawResponse.WriteString(string(rawBytes))
 			rawResponse.WriteString("\n")
 
+			if err := backendError(rawBytes); err != nil {
+				metadata.RawResponse = rawResponse.String()
+				respChan <- models.ChatResponse{Err: err}
+				return
+			}
+
 			var chatResp models.ChatResponse
 			if err := json.Unmarshal(rawBytes, &chatResp); err != nil {
 				// Log error but continue
@@ -186,7 +200,9 @@ func (o *OllamaBackend) Chat(ctx context.Context, req models.ChatRequest) (<-cha
 				return
 			}
 		}
+		// The stream ended without a done:true line.
 		metadata.RawResponse = rawResponse.String()
+		respChan <- models.ChatResponse{Err: incompleteReply(scanner.Err())}
 	}()
 
 	return respChan, metadata, nil

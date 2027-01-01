@@ -52,11 +52,14 @@ GOCACHE=/tmp/llm_proxy_go_build CGO_ENABLED=0 go test ./...
 
 ## Streaming Architecture
 
-- `backend.Backend.Chat`/`Generate` always return a `<-chan` of response chunks terminated by one item with `Done: true`, regardless of whether the upstream backend itself streamed. Frontend handlers (`handlers/chat.go`, `handlers/generate.go`, `handlers/openai_frontend.go`) just range over the channel.
+- `backend.Backend.Chat`/`Generate` always return a `<-chan` of response chunks terminated by one item with `Done: true`, regardless of whether the upstream backend itself streamed. A reply that fails part way ends with one item with `Err` set instead. Frontend handlers (`handlers/chat.go`, `handlers/generate.go`, `handlers/openai_frontend.go`) just range over the channel.
 - The *backend-facing* stream flag (does the proxy ask the upstream API for SSE) and the *client-facing* response format (does the proxy send the client SSE/NDJSON chunks or one JSON blob) are deliberately decoupled — `stream_override` only ever changes the former. **The client must always get back the format it originally requested**, regardless of the `stream_override` setting, because clients are coded against the format they asked for (e.g. an OpenAI SDK client that sent `stream:true` will error like "Stream ended without finish_reason" if it gets a plain JSON body instead).
 - All three handlers capture `clientWantsStream := req.Stream` *before* calling `resolveStream`, then use `clientWantsStream` (not the overridden value) to decide what to send the client, while the overridden value goes to `backend.Chat`/`Generate`:
   - `handlers/openai_frontend.go`: `clientWantsStream` picks `streamResponse` (SSE) vs `writeResponse` (single JSON); both already aggregate/forward whatever the channel yields, so they work no matter how many chunks the backend actually produced.
   - `handlers/chat.go` / `handlers/generate.go`: the response-writing loop always builds a `combined` aggregate alongside writing, then only flushes per-chunk if `clientWantsStream`; if not, it sends the aggregate once at the end. This reshapes N backend chunks into 1 client response, or 1 backend chunk into a valid 1-chunk client stream, as needed.
+- **Never report an unfinished reply as finished.** `Done: true` may only be sent if the backend said it was done (a `finish_reason`, `[DONE]`, Ollama's `done:true`, or a complete JSON body). Handlers turn anything else into an error in the client's format (`handlers/reply_error.go`), with no `finish_reason` or `[DONE]`, and put it in the log's `error` column. `handlers/incomplete_reply_test.go` checks this over real HTTP.
+- Keep-alive pings (SSE comments) from an OpenAI backend become `KeepAlive` chunks, and `/v1/chat/completions` passes them on. The Ollama endpoints drop them, as their format has no equivalent.
+- A backend's `timeout` limits silence, not the whole request (`backend/httpclient.go`).
 - When adding new stream-related behavior, never let `stream_override` change `clientWantsStream` — only the value passed to the backend call.
 
 ## Routing

@@ -19,6 +19,8 @@ cleanup_interval = 5
 [backends.main]
 type = "openai"
 endpoint = "http://localhost:8008"
+# Give up once the backend has sent nothing for this many seconds. Data and
+# keep-alive pings both count, so a slow reply is not cut off.
 timeout = 300
 # Optional: the address other machines use to reach this backend directly,
 # shown on the /models page. Set it when endpoint is only reachable from

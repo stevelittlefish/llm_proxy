@@ -73,6 +73,9 @@ type GenerateResponse struct {
 	PromptEvalDuration int64     `json:"prompt_eval_duration,omitempty"`
 	EvalCount          int       `json:"eval_count,omitempty"`
 	EvalDuration       int64     `json:"eval_duration,omitempty"`
+
+	// Err ends a reply that failed part way, in place of a Done chunk.
+	Err error `json:"-"`
 }
 
 // ChatRequest represents an Ollama chat request
@@ -283,6 +286,11 @@ type ChatResponse struct {
 	EvalCount          int          `json:"eval_count,omitempty"`
 	EvalDuration       int64        `json:"eval_duration,omitempty"`
 	Usage              *OpenAIUsage `json:"-"`
+
+	// Err ends a reply that failed part way, in place of a Done chunk.
+	Err error `json:"-"`
+	// KeepAlive marks a ping from the backend. It carries nothing else.
+	KeepAlive bool `json:"-"`
 }
 
 // ModelsResponse represents the response for listing models
