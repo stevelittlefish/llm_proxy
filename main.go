@@ -18,6 +18,14 @@ import (
 	"time"
 )
 
+// Build information, set via -ldflags "-X main.version=..." in release builds
+// (see .goreleaser.yml). Defaults are used for local builds via go run/build.
+var (
+	version = "dev"
+	commit  = "none"
+	date    = "unknown"
+)
+
 // startCleanupTask runs a periodic cleanup task to remove old database entries
 func startCleanupTask(db *database.DB, maxRequests int, intervalMinutes int, done chan struct{}) {
 	ticker := time.NewTicker(time.Duration(intervalMinutes) * time.Minute)
@@ -56,6 +64,8 @@ func sortedAliasNames(cfg *config.Config) []string {
 }
 
 func main() {
+	log.Printf("LLM proxy version %s (commit %s, built %s)", version, commit, date)
+
 	// Parse command line flags
 	configPath := flag.String("config", "config.toml", "Path to configuration file")
 	flag.Parse()
