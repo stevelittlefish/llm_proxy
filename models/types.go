@@ -277,6 +277,34 @@ func (m Message) marshalOpenAIResponseJSON() ([]byte, error) {
 	return json.Marshal(aux)
 }
 
+// marshalOpenAIDeltaJSON encodes a streaming delta. Empty roles and content are
+// omitted so a final chunk can use "delta": {} as OpenAI-compatible servers do.
+func (m Message) marshalOpenAIDeltaJSON() ([]byte, error) {
+	var content json.RawMessage
+	if m.Content != "" || len(m.RawContent) > 0 {
+		var err error
+		content, err = m.contentJSON()
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	aux := struct {
+		Role             string          `json:"role,omitempty"`
+		Content          json.RawMessage `json:"content,omitempty"`
+		ReasoningContent string          `json:"reasoning_content,omitempty"`
+		ToolCalls        []interface{}   `json:"tool_calls,omitempty"`
+		ToolCallID       string          `json:"tool_call_id,omitempty"`
+	}{
+		Role:             m.Role,
+		Content:          content,
+		ReasoningContent: m.Thinking,
+		ToolCalls:        m.ToolCalls,
+		ToolCallID:       m.ToolCallID,
+	}
+	return json.Marshal(aux)
+}
+
 func (m Message) contentJSON() (json.RawMessage, error) {
 	if len(m.RawContent) > 0 && json.Valid(m.RawContent) {
 		return m.RawContent, nil
@@ -537,19 +565,21 @@ func (c *OpenAIChatChoice) UnmarshalJSON(data []byte) error {
 // MarshalJSON encodes the choice for OpenAI-compatible clients, emitting
 // message/delta thinking as "reasoning_content".
 func (c OpenAIChatChoice) MarshalJSON() ([]byte, error) {
-	encode := func(m *Message) (json.RawMessage, error) {
-		if m == nil {
-			return nil, nil
+	var delta json.RawMessage
+	if c.Delta != nil {
+		encoded, err := c.Delta.marshalOpenAIDeltaJSON()
+		if err != nil {
+			return nil, err
 		}
-		return m.marshalOpenAIResponseJSON()
+		delta = encoded
 	}
-	delta, err := encode(c.Delta)
-	if err != nil {
-		return nil, err
-	}
-	message, err := encode(c.Message)
-	if err != nil {
-		return nil, err
+	var message json.RawMessage
+	if c.Message != nil {
+		encoded, err := c.Message.marshalOpenAIResponseJSON()
+		if err != nil {
+			return nil, err
+		}
+		message = encoded
 	}
 
 	aux := struct {
